@@ -766,7 +766,7 @@ static void draw_window(effect_runtime *)
     int quality=g_sample_quality.load();
     if(ImGui::Combo("Motion blur quality",&quality,"Performance (8)\0Quality (16)\0")){g_sample_quality=quality;reshade::set_config_value(nullptr,SECTION,"MotionBlurQuality",quality);}
     bool ca=g_ca.load();
-    if(ImGui::Checkbox("Chromatic aberration + radial blur",&ca)){g_ca=ca;reshade::set_config_value(nullptr,SECTION,"ChromaticAberration",ca?1:0);}
+    if(ImGui::Checkbox("Chromatic aberration + peripheral defocus",&ca)){g_ca=ca;reshade::set_config_value(nullptr,SECTION,"ChromaticAberration",ca?1:0);}
     ImGui::TextWrapped("Native fallback if target shaders are not matched.");
     int blur = int(std::lround(g_settings.strength * 100.0f));
     if (ImGui::SliderInt("Motion blur intensity", &blur, 0, 100, "%d%%"))

@@ -32,7 +32,8 @@ float3 dispersed_color(float2 p,float3 center) {
     float2 r=(p-lo)/size-0.5;
     float2 o=r*dot(r,r)*0.003*size;
     float3 a=bilinear_color(p+o).rgb,b=bilinear_color(p-o).rgb;
-    return lerp(float3(a.r,center.g,b.b),0.5*(a+b),0.35*smoothstep(0.30,0.68,length(r)));
+    float k=smoothstep(.30,.68,length(r)); float2 d=float2(1.35,1.35)*k;
+    return lerp(float3(a.r,center.g,b.b),.25*(bilinear_color(p+(d)).rgb+bilinear_color(p+(-d)).rgb+bilinear_color(p+(float2(d.x,-d.y))).rgb+bilinear_color(p+(float2(-d.x,d.y))).rgb),.65*k);
 #else
     return center;
 #endif
