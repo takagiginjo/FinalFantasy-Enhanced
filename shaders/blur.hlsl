@@ -32,7 +32,7 @@ cbuffer constants : register(b0)
     float viewport_fix;
     float4 output_rect; // actual raster viewport: x,y,width,height
     float dilate;
-    float3 padding;
+    float lens; float2 padding;
 };
 
 cbuffer depth_params : register(b1)
@@ -60,13 +60,15 @@ float2 scene_uv(float2 uv,float4 rect,float2 extent)
 float4 scene_at(float2 uv,float4 rect,float2 extent)
 {
     float4 c = color_tex.SampleLevel(linear_clamp, scene_uv(uv,rect,extent), 0.0);
-    if (ca_strength <= 0.0) return c;
+    if (ca_strength <= 0.0 && lens<=0) return c;
     float2 radial = uv - 0.5;
-    float2 offset = radial * dot(radial, radial) * (0.006 * ca_strength);
+    if(ca_strength>0){float2 offset = radial * dot(radial, radial) * (0.006 * ca_strength);
     float3 a=color_tex.SampleLevel(linear_clamp,scene_uv(uv+offset,rect,extent),0).rgb;
     float3 b=color_tex.SampleLevel(linear_clamp,scene_uv(uv-offset,rect,extent),0).rgb;
-    float k=smoothstep(.30,.68,length(radial)); float2 d=1.8*k*ca_strength/max(rect.zw,1.0);
-    c.rgb=lerp(float3(a.r,c.g,b.b),.25*(color_tex.SampleLevel(linear_clamp,scene_uv(uv+(d),rect,extent),0).rgb+color_tex.SampleLevel(linear_clamp,scene_uv(uv+(-d),rect,extent),0).rgb+color_tex.SampleLevel(linear_clamp,scene_uv(uv+(float2(d.x,-d.y)),rect,extent),0).rgb+color_tex.SampleLevel(linear_clamp,scene_uv(uv+(float2(-d.x,d.y)),rect,extent),0).rgb),.65*k);
+    c.rgb=float3(a.r,c.g,b.b);}
+    if(lens<=0)return c;
+    float k=smoothstep(.30,.68,length(radial)); float2 d=1.8*k*lens/max(rect.zw,1.0);
+    c.rgb=lerp(c.rgb,.25*(color_tex.SampleLevel(linear_clamp,scene_uv(uv+(d),rect,extent),0).rgb+color_tex.SampleLevel(linear_clamp,scene_uv(uv+(-d),rect,extent),0).rgb+color_tex.SampleLevel(linear_clamp,scene_uv(uv+(float2(d.x,-d.y)),rect,extent),0).rgb+color_tex.SampleLevel(linear_clamp,scene_uv(uv+(float2(-d.x,d.y)),rect,extent),0).rgb),.65*k);
     return c;
 }
 

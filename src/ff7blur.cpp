@@ -64,7 +64,7 @@ struct settings
 {
     std::atomic<bool> enabled{true};
     std::atomic<bool> viewport_fix{true}, dilate{true}, mask_debug{false};
-    std::atomic<int> ca{0}; // radial dispersion, percent
+    std::atomic<int> ca{0}, lens{0}; // radial dispersion, percent
     std::atomic<int> quality{0}; // 0 = Performance, 1 = Quality
     std::atomic<bool> own_blur{true};  // take over the game's blur; off = the game's own, with camera motion
     std::atomic<float> strength{1.0f}; // 0..1, share of the top setting
@@ -92,6 +92,7 @@ static void load_settings()
     reshade::get_config_value(nullptr, SECTION, "Debug", debug);
     int ca = 0;
     reshade::get_config_value(nullptr, SECTION, "ChromaticAberration", ca);
+    int lens=ca; reshade::get_config_value(nullptr,SECTION,"PeripheralDefocus",lens);g_settings.lens=std::clamp(lens,0,100);
     g_settings.ca = std::clamp(ca, 0, 100);
     int quality = 0;
     reshade::get_config_value(nullptr, SECTION, "MotionBlurQuality", quality);
@@ -697,7 +698,7 @@ static bool replace_filter(ID3D11DeviceContext *ctx)
                                 float(g_settings.near_m.load()) * 100.0f,
                                 g_settings.mask_debug ? 2.0f : g_settings.debug ? 1.0f : 0.0f,
                                 float(g_settings.ca.load()) / 100.0f,
-                                fix?1.0f:0.0f,ox,oy,ow,oh,g_settings.dilate?1.0f:0.0f,0.f,0.f,0.f};
+                                fix?1.0f:0.0f,ox,oy,ow,oh,g_settings.dilate?1.0f:0.0f,float(g_settings.lens.load())/100.f,0.f,0.f};
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(ctx->Map(g_blur_cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
         return give_back("could not update the blur's constant buffer");
@@ -880,8 +881,9 @@ static void draw_window(effect_runtime *)
         reshade::set_config_value(nullptr, SECTION, "MotionBlurQuality", quality);
     }
 
+    int lens=g_settings.lens.load(); if(ImGui::SliderInt("Peripheral defocus",&lens,0,100,"%d%%")){g_settings.lens=lens;reshade::set_config_value(nullptr,SECTION,"PeripheralDefocus",lens);}
     int ca = g_settings.ca.load();
-    if (ImGui::SliderInt("Chromatic aberration + peripheral defocus", &ca, 0, 100, "%d%%"))
+    if (ImGui::SliderInt("Chromatic aberration", &ca, 0, 100, "%d%%"))
     {
         g_settings.ca = ca;
         reshade::set_config_value(nullptr, SECTION, "ChromaticAberration", ca);
