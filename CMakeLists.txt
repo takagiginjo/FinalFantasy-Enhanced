@@ -79,6 +79,42 @@ add_custom_command(
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/quality_blur.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/tools/bin2header.py"
     VERBATIM
 )
+set(LENS_HEADER "${GENERATED_DIR}/quality_lens.h")
+add_custom_command(
+    OUTPUT "${LENS_HEADER}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${GENERATED_DIR}"
+    COMMAND "${DXC_EXECUTABLE}" -nologo -E main -T ps_6_0 -O3 -Ges -D LENS=1 -Fo "${GENERATED_DIR}/quality_lens.dxil" "${CMAKE_CURRENT_SOURCE_DIR}/quality_blur.hlsl"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/bin2header.py" --input "${GENERATED_DIR}/quality_lens.dxil" --output "${LENS_HEADER}" --symbol quality_lens_ps
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/quality_blur.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/tools/bin2header.py"
+    VERBATIM
+)
+set(HIGH_LENS_HEADER "${GENERATED_DIR}/quality_high_lens.h")
+add_custom_command(
+    OUTPUT "${HIGH_LENS_HEADER}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${GENERATED_DIR}"
+    COMMAND "${DXC_EXECUTABLE}" -nologo -E main -T ps_6_0 -O3 -Ges -D LENS=1 -D BLUR_TAPS=16 -Fo "${GENERATED_DIR}/quality_high_lens.dxil" "${CMAKE_CURRENT_SOURCE_DIR}/quality_blur.hlsl"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/bin2header.py" --input "${GENERATED_DIR}/quality_high_lens.dxil" --output "${HIGH_LENS_HEADER}" --symbol quality_high_lens_ps
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/quality_blur.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/tools/bin2header.py"
+    VERBATIM
+)
+set(BOTH_HEADER "${GENERATED_DIR}/quality_both.h")
+add_custom_command(
+    OUTPUT "${BOTH_HEADER}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${GENERATED_DIR}"
+    COMMAND "${DXC_EXECUTABLE}" -nologo -E main -T ps_6_0 -O3 -Ges -D ENABLE_CA=1 -D LENS=1 -Fo "${GENERATED_DIR}/quality_both.dxil" "${CMAKE_CURRENT_SOURCE_DIR}/quality_blur.hlsl"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/bin2header.py" --input "${GENERATED_DIR}/quality_both.dxil" --output "${BOTH_HEADER}" --symbol quality_both_ps
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/quality_blur.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/tools/bin2header.py"
+    VERBATIM
+)
+set(HIGH_BOTH_HEADER "${GENERATED_DIR}/quality_high_both.h")
+add_custom_command(
+    OUTPUT "${HIGH_BOTH_HEADER}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${GENERATED_DIR}"
+    COMMAND "${DXC_EXECUTABLE}" -nologo -E main -T ps_6_0 -O3 -Ges -D ENABLE_CA=1 -D LENS=1 -D BLUR_TAPS=16 -Fo "${GENERATED_DIR}/quality_high_both.dxil" "${CMAKE_CURRENT_SOURCE_DIR}/quality_blur.hlsl"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/bin2header.py" --input "${GENERATED_DIR}/quality_high_both.dxil" --output "${HIGH_BOTH_HEADER}" --symbol quality_high_both_ps
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/quality_blur.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/tools/bin2header.py"
+    VERBATIM
+)
 set(FORCED_QUALITY_HEADER "${GENERATED_DIR}/quality_forced.h")
 add_custom_command(
     OUTPUT "${FORCED_QUALITY_HEADER}"
@@ -94,7 +130,7 @@ add_library(FF7RebirthCameraMotionBlur MODULE
     "${QUALITY_HEADER}"
     "${HIGH_QUALITY_HEADER}"
     "${CA_HEADER}"
-    "${HIGH_CA_HEADER}"
+    "${HIGH_CA_HEADER}" "${LENS_HEADER}" "${HIGH_LENS_HEADER}" "${BOTH_HEADER}" "${HIGH_BOTH_HEADER}"
     "${FORCED_QUALITY_HEADER}"
 )
 

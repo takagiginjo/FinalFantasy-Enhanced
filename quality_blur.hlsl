@@ -26,17 +26,21 @@ float4 flat_at(float2 p) {
 float smooth01(float x) { x=saturate(x); return x*x*(3.0-2.0*x); }
 float noise(float2 p) { return frac(52.9829189 * frac(dot(floor(p),float2(0.06711056,0.00583715)))); }
 float3 dispersed_color(float2 p,float3 center) {
-#ifdef ENABLE_CA
+#if defined(ENABLE_CA) || defined(LENS)
     float2 lo=float2(color_min()), hi=float2(color_max())+1.0;
     float2 size=max(hi-lo,1.0);
     float2 r=(p-lo)/size-0.5;
+    #ifdef ENABLE_CA
     float2 o=r*dot(r,r)*0.003*size;
     float3 a=bilinear_color(p+o).rgb,b=bilinear_color(p-o).rgb;
-    float k=smoothstep(.30,.68,length(r)); float2 d=float2(1.35,1.35)*k;
-    return lerp(float3(a.r,center.g,b.b),.25*(bilinear_color(p+(d)).rgb+bilinear_color(p+(-d)).rgb+bilinear_color(p+(float2(d.x,-d.y))).rgb+bilinear_color(p+(float2(-d.x,d.y))).rgb),.65*k);
-#else
-    return center;
+    center=float3(a.r,center.g,b.b);
 #endif
+#ifdef LENS
+    float k=smoothstep(.30,.68,length(r)); float2 d=float2(1.35,1.35)*k;
+    return lerp(center,.25*(bilinear_color(p+(d)).rgb+bilinear_color(p+(-d)).rgb+bilinear_color(p+(float2(d.x,-d.y))).rgb+bilinear_color(p+(float2(-d.x,d.y))).rgb),.65*k);
+#endif
+#endif
+    return center;
 }
 float4 main(noperspective float4 tex : TEXCOORD0, noperspective float4 pos : SV_Position) : SV_Target0 {
     float2 p = pos.xy;
