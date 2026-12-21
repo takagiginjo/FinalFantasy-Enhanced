@@ -65,7 +65,8 @@ float4 scene_at(float2 uv,float4 rect,float2 extent)
     float2 offset = radial * dot(radial, radial) * (0.006 * ca_strength);
     float3 a=color_tex.SampleLevel(linear_clamp,scene_uv(uv+offset,rect,extent),0).rgb;
     float3 b=color_tex.SampleLevel(linear_clamp,scene_uv(uv-offset,rect,extent),0).rgb;
-    c.rgb=lerp(float3(a.r,c.g,b.b),0.5*(a+b),0.35*smoothstep(0.30,0.68,length(radial)));
+    float k=smoothstep(.30,.68,length(radial)); float2 d=1.8*k*ca_strength/max(rect.zw,1.0);
+    c.rgb=lerp(float3(a.r,c.g,b.b),.25*(color_tex.SampleLevel(linear_clamp,scene_uv(uv+(d),rect,extent),0).rgb+color_tex.SampleLevel(linear_clamp,scene_uv(uv+(-d),rect,extent),0).rgb+color_tex.SampleLevel(linear_clamp,scene_uv(uv+(float2(d.x,-d.y)),rect,extent),0).rgb+color_tex.SampleLevel(linear_clamp,scene_uv(uv+(float2(-d.x,d.y)),rect,extent),0).rgb),.65*k);
     return c;
 }
 

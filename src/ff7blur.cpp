@@ -881,7 +881,7 @@ static void draw_window(effect_runtime *)
     }
 
     int ca = g_settings.ca.load();
-    if (ImGui::SliderInt("Chromatic aberration + radial blur", &ca, 0, 100, "%d%%"))
+    if (ImGui::SliderInt("Chromatic aberration + peripheral defocus", &ca, 0, 100, "%d%%"))
     {
         g_settings.ca = ca;
         reshade::set_config_value(nullptr, SECTION, "ChromaticAberration", ca);
