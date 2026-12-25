@@ -78,10 +78,12 @@ float4 main(noperspective float4 tex : TEXCOORD0, noperspective float4 pos : SV_
         // applies the user's absolute near-distance protection to the center.
         float w = 1.0;
         if (isfinite(centerDepth) && isfinite(d) && centerDepth > 0.0)
-            w = smooth01((d-centerDepth+max(25.0,centerDepth*0.15))/max(25.0,centerDepth*0.15));
+            w = smooth01((d-centerDepth+max(35.0,centerDepth*0.25))/max(35.0,centerDepth*0.25));
         float2 neighbor=max(tv.x,0.0)*0.5*width*float2(cos(tv.y),sin(tv.y));
         if(all(isfinite(neighbor))){
-            float tolerance=1.5+0.20*max(length(delta),length(neighbor));
+            float tolerance=2.5+0.35*max(length(delta),length(neighbor));
+            float align21=saturate(dot(neighbor,delta)/max(length(neighbor)*length(delta),0.001));
+            w=lerp(w,1.0,0.35*pow(align21,8.0)*w);
             w*=1.0-smooth01((length(neighbor-delta)-tolerance)/(2.0*tolerance));
         }
         w*=1.0-0.9*abs(t);
