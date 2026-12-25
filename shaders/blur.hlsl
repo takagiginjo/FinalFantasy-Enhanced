@@ -201,6 +201,22 @@ void main(uint3 id : SV_DispatchThreadID)
         if (!isfinite(near_weight)) near_weight = 1.0;
         float shutter_weight = 1.0-0.45*abs(t)*2.0;
         float w = compatibility * near_weight * shutter_weight;
+        // Bounded foreground sweep: accept only near taps whose motion reaches this pixel.
+        {
+            float2 sweep22 = motion1 * shutter;
+            float2 offset22 = v * size * t;
+            float depth22 = z0;
+            float sample22 = z1;
+            if (depth22 > sample22 && sample22 > 0.0 && isfinite(depth22) && all(isfinite(sweep22))) {
+                float speed22 = length(sweep22);
+                float2 dir22 = sweep22 / max(speed22,0.001);
+                float proj22 = dot(offset22,dir22);
+                float cross22 = length(offset22-dir22*proj22);
+                float cover22 = saturate(1.0-cross22/1.5)*saturate(0.5*speed22-abs(proj22)+0.5);
+                cover22 *= smooth01((speed22-1.0)/3.0)*saturate((depth22-sample22)/max(depth22*0.15,0.001));
+                w=max(w,0.22*cover22*shutter_weight);
+            }
+        }
         sum += scene_at(tap_uv,rect,extent).rgb * w;
         weight += w;
     }
