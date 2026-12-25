@@ -86,6 +86,22 @@ float4 main(noperspective float4 tex : TEXCOORD0, noperspective float4 pos : SV_
             w=lerp(w,1.0,0.35*pow(align21,8.0)*w);
             w*=1.0-smooth01((length(neighbor-delta)-tolerance)/(2.0*tolerance));
         }
+        // Bounded foreground sweep: accept only near taps whose motion reaches this pixel.
+        {
+            float2 sweep22 = neighbor;
+            float2 offset22 = delta * t;
+            float depth22 = centerDepth;
+            float sample22 = d;
+            if (depth22 > sample22 && sample22 > 0.0 && isfinite(depth22) && all(isfinite(sweep22))) {
+                float speed22 = length(sweep22);
+                float2 dir22 = sweep22 / max(speed22,0.001);
+                float proj22 = dot(offset22,dir22);
+                float cross22 = length(offset22-dir22*proj22);
+                float cover22 = saturate(1.0-cross22/1.5)*saturate(0.5*speed22-abs(proj22)+0.5);
+                cover22 *= smooth01((speed22-1.0)/3.0)*saturate((depth22-sample22)/max(depth22*0.15,0.001));
+                w=max(w,0.22*cover22*1.0);
+            }
+        }
         w*=1.0-0.9*abs(t);
         float2 tapColorP=tap*colorScale;
         sum += dispersed_color(tapColorP,bilinear_color(tapColorP).rgb)*w; weight += w;
