@@ -172,8 +172,8 @@ void main(uint3 id : SV_DispatchThreadID)
     // Adaptive reconstruction: compare motion in output pixels and relative depth.
     float z0 = distance_at(uv,dr,false);
     float2 motion0 = mv * size;
-    float3 sum = here.rgb * 0.75;
-    float weight = 0.75;
+    float3 sum = here.rgb * 0.40;
+    float weight = 0.40;
     [loop]
     for (int i = 0; i < n; ++i)
     {
@@ -188,15 +188,15 @@ void main(uint3 id : SV_DispatchThreadID)
         float2 e1 = vel_tex.Load(int3(guide_pixel(tap_uv,vr),0)).xy;
         float2 motion1 = (e1 - 0.499992) * float2(2.004008,-2.004008) * size;
         float delta = length(motion1-motion0);
-        float tolerance = 1.5 + 0.20 * max(length(motion0),length(motion1));
+        float tolerance = 2.5 + 0.35 * max(length(motion0),length(motion1));
         float velocity_weight = 1.0-smooth01((delta-tolerance)/(2.0*tolerance));
         float depth_weight = 1.0;
         if (isfinite(z0) && isfinite(z1)) {
             float relative_depth = abs(z1-z0)/max(min(z0,z1),10.0);
-            depth_weight = 1.0-smooth01((relative_depth-0.025)/0.15);
+            depth_weight = 1.0-smooth01((relative_depth-0.05)/0.25);
         }
         // Depth alone must not freeze scenery during coherent camera motion.
-        float compatibility = velocity_weight * lerp(depth_weight,1.0,velocity_weight*0.75);
+        float compatibility = velocity_weight * lerp(depth_weight,1.0,velocity_weight*0.95);
         float near_weight = smooth01((z1-near_cm)/(0.4*near_cm+1.0));
         if (!isfinite(near_weight)) near_weight = 1.0;
         float shutter_weight = 1.0-0.45*abs(t)*2.0;
