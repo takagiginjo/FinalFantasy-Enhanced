@@ -42,7 +42,7 @@
 
 using namespace reshade::api;
 
-extern "C" __declspec(dllexport) const char *NAME = "Camera Motion Blur (FF7 Rebirth) v2.0";
+extern "C" __declspec(dllexport) const char *NAME = "Camera Motion Blur (FF7 Rebirth) v2.1";
 extern "C" __declspec(dllexport) const char *DESCRIPTION =
     "Adds the camera's motion to the game's motion blur, and keeps near things sharp.";
 
@@ -62,7 +62,7 @@ struct settings
 };
 static settings g_settings;
 static std::atomic<int> g_sample_quality{0};
-static std::atomic<bool> g_ca{false},g_lens{false};
+static std::atomic<bool> g_ca{false},g_lens{true};
 static std::atomic<bool> g_own_requested{true};
 static std::atomic<bool> g_own_startup{true};
 static std::atomic<unsigned> g_quality_pipelines{0};
@@ -76,7 +76,7 @@ static void load_settings()
     native_look::load();
     int ca=0;
     reshade::get_config_value(nullptr,SECTION,"ChromaticAberration",ca);
-    g_ca=ca!=0;int lens=ca;reshade::get_config_value(nullptr,SECTION,"PeripheralDefocus",lens);g_lens=lens!=0;
+    g_ca=ca!=0;int lens=1;reshade::get_config_value(nullptr,SECTION,"PeripheralDefocus",lens);g_lens=lens!=0;
     int quality=0;
     reshade::get_config_value(nullptr, SECTION, "MotionBlurQuality", quality);
     g_sample_quality=std::clamp(quality,0,1);
@@ -783,7 +783,7 @@ static void draw_window(effect_runtime *)
     ImGui::TextDisabled("Restart game after changing the blur renderer. Keep game Motion Blur on.");
     int quality=g_sample_quality.load();
     if(ImGui::Combo("Motion blur quality",&quality,"Performance (8)\0Quality (16)\0")){g_sample_quality=quality;reshade::set_config_value(nullptr,SECTION,"MotionBlurQuality",quality);}
-    bool lens=g_lens.load();if(ImGui::Checkbox("Peripheral defocus",&lens)){g_lens=lens;reshade::set_config_value(nullptr,SECTION,"PeripheralDefocus",lens?1:0);}
+    bool lens=g_lens.load();if(ImGui::Checkbox("Peripheral defocus (Remake-level)",&lens)){g_lens=lens;reshade::set_config_value(nullptr,SECTION,"PeripheralDefocus",lens?1:0);}
     bool ca=g_ca.load();
     if(ImGui::Checkbox("Chromatic aberration",&ca)){g_ca=ca;reshade::set_config_value(nullptr,SECTION,"ChromaticAberration",ca?1:0);}
     ImGui::TextWrapped("Native fallback if target shaders are not matched.");
@@ -857,7 +857,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
         if (!reshade::register_addon(module))
             return FALSE;
         open_log(module);
-        mb_log("Camera Motion Blur (FF7 Rebirth) v2.0 release candidate loaded");
+        mb_log("Camera Motion Blur (FF7 Rebirth) v2.1 Remake-level defocus loaded");
         reshade::register_event<reshade::addon_event::init_device>(on_init_device);
         reshade::register_event<reshade::addon_event::destroy_device>(on_destroy_device);
         reshade::register_event<reshade::addon_event::init_pipeline_layout>(on_init_pipeline_layout);
