@@ -89,7 +89,8 @@ static void load_settings()
     native_look::load();
     int ca=0;
     reshade::get_config_value(nullptr,SECTION,"ChromaticAberration",ca);
-    g_ca=ca!=0;int lens=100;reshade::get_config_value(nullptr,SECTION,"PeripheralDefocus",lens);if(lens==1)lens=100;lens=std::clamp(lens,0,100);g_lens=((lens+12)/25)*25;
+    g_ca=ca!=0;int lens=100;reshade::get_config_value(nullptr,SECTION,"PeripheralDefocus",lens);if(lens==1)lens=100; // Preserve the legacy boolean "on" value as full strength.
+    lens=std::clamp(lens,0,100);g_lens=((lens+12)/25)*25; // Persisted values snap to the five compiled shader strengths.
     int quality=0;
     reshade::get_config_value(nullptr, SECTION, "MotionBlurQuality", quality);
     g_sample_quality=std::clamp(quality,0,1);
