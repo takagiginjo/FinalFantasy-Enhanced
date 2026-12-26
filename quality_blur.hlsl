@@ -25,6 +25,22 @@ float4 flat_at(float2 p) {
 }
 float smooth01(float x) { x=saturate(x); return x*x*(3.0-2.0*x); }
 float noise(float2 p) { return frac(52.9829189 * frac(dot(floor(p),float2(0.06711056,0.00583715)))); }
+
+// Screen-space Mako/VFX guard. ReShade cannot see Unreal material IDs or the
+// particle emitter flag, so this deliberately targets only bright, saturated
+// green/cyan energy colors. It is a selective color heuristic, not a true
+// object mask. Keep the thresholds conservative to avoid protecting foliage.
+float mako_particle_mask(float3 rgb) {
+    float hi = max(rgb.r, max(rgb.g, rgb.b));
+    float lo = min(rgb.r, min(rgb.g, rgb.b));
+    float sat = (hi - lo) / max(hi, 1e-4);
+    float green = smooth01((rgb.g - rgb.r * 1.12 - 0.025) * 4.0);
+    float cyan = smooth01((min(rgb.g, rgb.b) - rgb.r * 1.12 - 0.02) * 4.0);
+    float energy = smooth01((hi - 0.42) / 0.38);
+    float chroma = smooth01((sat - 0.22) / 0.28);
+    return saturate(max(green, cyan) * energy * chroma);
+}
+
 float3 dispersed_color(float2 p,float3 center) {
 #if defined(ENABLE_CA) || defined(LENS)
     float2 lo=float2(color_min()), hi=float2(color_max())+1.0;
@@ -65,6 +81,13 @@ float4 main(noperspective float4 tex : TEXCOORD0, noperspective float4 pos : SV_
     return float4(saturate(abs(delta)/12.0), saturate(length(tile.zw)*width*0.5/12.0),0.0);
 #endif
     float3 dispersedCenter=dispersed_color(colorP,center.rgb);
+
+    // Keep the particle's own luminous core sharp. This is evaluated before the
+    // shutter gather, so particle pixels do not acquire long camera-motion trails.
+    float centerParticle = mako_particle_mask(center.rgb);
+    if (centerParticle > 0.72)
+        return float4(max(0.0,dispersedCenter),0.0);
+
     if (!all(isfinite(delta)) || length(delta) < 0.1) return float4(max(0.0,dispersedCenter),0.0);
     float jitter = noise(p) - 0.5;
     float centerDepth = abs(v.z);
@@ -84,9 +107,14 @@ float4 main(noperspective float4 tex : TEXCOORD0, noperspective float4 pos : SV_
             float tolerance=1.5+0.20*max(length(delta),length(neighbor));
             w*=1.0-smooth01((length(neighbor-delta)-tolerance)/(2.0*tolerance));
         }
-        w*=1.0-0.9*abs(t);
         float2 tapColorP=tap*colorScale;
-        sum += dispersed_color(tapColorP,bilinear_color(tapColorP).rgb)*w; weight += w;
+        float3 tapColor=bilinear_color(tapColorP).rgb;
+        // Do not pull bright Mako/cyan-green energy pixels into the background
+        // shutter average. A soft rejection avoids hard holes at particle edges.
+        float tapParticle=mako_particle_mask(tapColor);
+        w *= 1.0 - 0.96 * tapParticle;
+        w*=1.0-0.9*abs(t);
+        sum += dispersed_color(tapColorP,tapColor)*w; weight += w;
     }
     return float4(max(0.0,weight > 1e-5 ? sum/weight : dispersedCenter),0.0);
 }
