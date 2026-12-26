@@ -24,6 +24,18 @@
 #include <quality_high_lens.h>
 #include <quality_both.h>
 #include <quality_high_both.h>
+#include <quality_lens25.h>
+#include <quality_high_lens25.h>
+#include <quality_both25.h>
+#include <quality_high_both25.h>
+#include <quality_lens50.h>
+#include <quality_high_lens50.h>
+#include <quality_both50.h>
+#include <quality_high_both50.h>
+#include <quality_lens75.h>
+#include <quality_high_lens75.h>
+#include <quality_both75.h>
+#include <quality_high_both75.h>
 #include <quality_high_ca.h>
 #include <quality_forced.h>
 #include <flatten.h> // generated from shaders/flatten.hlsl by dxc: flatten_cs (DXIL)
@@ -42,7 +54,7 @@
 
 using namespace reshade::api;
 
-extern "C" __declspec(dllexport) const char *NAME = "Camera Motion Blur (FF7 Rebirth) v2.1";
+extern "C" __declspec(dllexport) const char *NAME = "Camera Motion Blur (FF7 Rebirth) v2.2";
 extern "C" __declspec(dllexport) const char *DESCRIPTION =
     "Adds the camera's motion to the game's motion blur, and keeps near things sharp.";
 
@@ -62,7 +74,8 @@ struct settings
 };
 static settings g_settings;
 static std::atomic<int> g_sample_quality{0};
-static std::atomic<bool> g_ca{false},g_lens{true};
+static std::atomic<bool> g_ca{false};
+static std::atomic<int> g_lens{100};
 static std::atomic<bool> g_own_requested{true};
 static std::atomic<bool> g_own_startup{true};
 static std::atomic<unsigned> g_quality_pipelines{0};
@@ -76,7 +89,7 @@ static void load_settings()
     native_look::load();
     int ca=0;
     reshade::get_config_value(nullptr,SECTION,"ChromaticAberration",ca);
-    g_ca=ca!=0;int lens=1;reshade::get_config_value(nullptr,SECTION,"PeripheralDefocus",lens);g_lens=lens!=0;
+    g_ca=ca!=0;int lens=100;reshade::get_config_value(nullptr,SECTION,"PeripheralDefocus",lens);g_lens=std::clamp(lens,0,100);
     int quality=0;
     reshade::get_config_value(nullptr, SECTION, "MotionBlurQuality", quality);
     g_sample_quality=std::clamp(quality,0,1);
@@ -176,6 +189,7 @@ static thread_local bool g_internal = false;
 struct internal_scope { internal_scope() { g_internal = true; } ~internal_scope() { g_internal = false; } };
 static std::unordered_map<uint64_t, pipeline> g_cache;
 static std::unordered_map<uint64_t, pipeline> g_quality_clones, g_high_clones, g_ca_clones, g_high_ca_clones,g_lens_clones,g_high_lens_clones,g_both_clones,g_high_both_clones;
+static std::unordered_map<uint64_t, pipeline> g_lens_level_clones[3], g_high_lens_level_clones[3], g_both_level_clones[3], g_high_both_level_clones[3];
 static std::unordered_map<uint64_t, pipeline> g_forced_clones;
 static std::atomic<bool> g_force_pixel{false};
 static std::atomic<unsigned> g_forced_binds{0};
@@ -397,6 +411,29 @@ static void on_init_pipeline(device *dev, pipeline_layout layout, uint32_t count
                             pipeline hca{};
                             if(dev->create_pipeline(layout,count,clone.data(),&hca)&&hca.handle)g_high_both_clones.emplace(pipe.handle,hca);}
 
+                            // Intermediate Remake-style defocus strengths. The 100% variants above
+                            // remain the reference; each strength is a precompiled PSO permutation.
+                            {
+                                const void *lens8[3] = {quality_lens25_ps, quality_lens50_ps, quality_lens75_ps};
+                                const size_t lens8_size[3] = {sizeof(quality_lens25_ps), sizeof(quality_lens50_ps), sizeof(quality_lens75_ps)};
+                                const void *lens16[3] = {quality_high_lens25_ps, quality_high_lens50_ps, quality_high_lens75_ps};
+                                const size_t lens16_size[3] = {sizeof(quality_high_lens25_ps), sizeof(quality_high_lens50_ps), sizeof(quality_high_lens75_ps)};
+                                const void *both8[3] = {quality_both25_ps, quality_both50_ps, quality_both75_ps};
+                                const size_t both8_size[3] = {sizeof(quality_both25_ps), sizeof(quality_both50_ps), sizeof(quality_both75_ps)};
+                                const void *both16[3] = {quality_high_both25_ps, quality_high_both50_ps, quality_high_both75_ps};
+                                const size_t both16_size[3] = {sizeof(quality_high_both25_ps), sizeof(quality_high_both50_ps), sizeof(quality_high_both75_ps)};
+                                for (int level = 0; level < 3; ++level) {
+                                    replacement.code = lens8[level]; replacement.code_size = lens8_size[level];
+                                    pipeline l8{}; if (dev->create_pipeline(layout,count,clone.data(),&l8)&&l8.handle) g_lens_level_clones[level].emplace(pipe.handle,l8);
+                                    replacement.code = lens16[level]; replacement.code_size = lens16_size[level];
+                                    pipeline l16{}; if (dev->create_pipeline(layout,count,clone.data(),&l16)&&l16.handle) g_high_lens_level_clones[level].emplace(pipe.handle,l16);
+                                    replacement.code = both8[level]; replacement.code_size = both8_size[level];
+                                    pipeline b8{}; if (dev->create_pipeline(layout,count,clone.data(),&b8)&&b8.handle) g_both_level_clones[level].emplace(pipe.handle,b8);
+                                    replacement.code = both16[level]; replacement.code_size = both16_size[level];
+                                    pipeline b16{}; if (dev->create_pipeline(layout,count,clone.data(),&b16)&&b16.handle) g_high_both_level_clones[level].emplace(pipe.handle,b16);
+                                }
+                            }
+
                             replacement.code = quality_forced_ps;
                             replacement.code_size = sizeof(quality_forced_ps);
                             pipeline forced{};
@@ -456,6 +493,7 @@ static void on_destroy_pipeline(device *, pipeline pipe)
     auto fc = g_forced_clones.find(pipe.handle);
     if (fc != g_forced_clones.end()) { g_quality_retired.push_back(fc->second); g_forced_clones.erase(fc); }
     for(auto* m:{&g_ca_clones,&g_high_ca_clones,&g_lens_clones,&g_high_lens_clones,&g_both_clones,&g_high_both_clones}){auto it=m->find(pipe.handle);if(it!=m->end()){g_quality_retired.push_back(it->second);m->erase(it);}}
+    for (int level=0; level<3; ++level) for (auto *m : {&g_lens_level_clones[level], &g_high_lens_level_clones[level], &g_both_level_clones[level], &g_high_both_level_clones[level]}) { auto it=m->find(pipe.handle); if(it!=m->end()){g_quality_retired.push_back(it->second);m->erase(it);} }
     auto hc = g_high_clones.find(pipe.handle);
     if(hc != g_high_clones.end()){g_quality_retired.push_back(hc->second);g_high_clones.erase(hc);}
     auto qc = g_quality_clones.find(pipe.handle);
@@ -484,7 +522,12 @@ static void on_bind_pipeline(command_list *cmd, pipeline_stage stages, pipeline 
             const bool force = g_force_pixel.load() && g_settings.enabled.load() && fc != g_forced_clones.end();
             auto hc=g_high_clones.find(pipe.handle);
             pipeline chosen=g_sample_quality.load() && hc!=g_high_clones.end()?hc->second:qc->second;
-            if(g_ca.load()||g_lens.load()){bool hi=g_sample_quality.load();auto &m=g_lens.load()?(g_ca.load()?(hi?g_high_both_clones:g_both_clones):(hi?g_high_lens_clones:g_lens_clones)):(hi?g_high_ca_clones:g_ca_clones);auto it=m.find(pipe.handle);if(it!=m.end())chosen=it->second;}
+            { const bool ca=g_ca.load(); const int lens=std::clamp(g_lens.load(),0,100); const bool hi=g_sample_quality.load()!=0;
+                if(lens>0){
+                    if(lens>=100){auto &m=ca?(hi?g_high_both_clones:g_both_clones):(hi?g_high_lens_clones:g_lens_clones);auto it=m.find(pipe.handle);if(it!=m.end())chosen=it->second;}
+                    else {const int level=(lens+12)/25-1;auto &m=ca?(hi?g_high_both_level_clones[level]:g_both_level_clones[level]):(hi?g_high_lens_level_clones[level]:g_lens_level_clones[level]);auto it=m.find(pipe.handle);if(it!=m.end())chosen=it->second;}
+                } else if(ca){auto &m=hi?g_high_ca_clones:g_ca_clones;auto it=m.find(pipe.handle);if(it!=m.end())chosen=it->second;}
+            }
             cmd->bind_pipeline(pipeline_stage::all_graphics,force?fc->second:chosen);
             if (force && ++g_forced_binds == 1) mb_log("VELOCITY VIEW: first diagnostic filter rebind");
             ++g_quality_binds;
@@ -735,6 +778,7 @@ static void on_destroy_device(device *dev)
     for(const auto &kv:g_high_clones)dev->destroy_pipeline(kv.second);
     g_high_clones.clear();
     for(auto* m:{&g_ca_clones,&g_high_ca_clones,&g_lens_clones,&g_high_lens_clones,&g_both_clones,&g_high_both_clones}){for(const auto &kv:*m)dev->destroy_pipeline(kv.second);m->clear();}
+    for (int level=0; level<3; ++level) for (auto *m : {&g_lens_level_clones[level], &g_high_lens_level_clones[level], &g_both_level_clones[level], &g_high_both_level_clones[level]}) { for(const auto &kv:*m) dev->destroy_pipeline(kv.second); m->clear(); }
     g_quality_clones.clear(); g_quality_retired.clear(); g_quality_variants.clear();
     g_quality_pipelines = 0; g_quality_binds = 0;
     g_flatten.clear();
@@ -783,7 +827,7 @@ static void draw_window(effect_runtime *)
     ImGui::TextDisabled("Restart game after changing the blur renderer. Keep game Motion Blur on.");
     int quality=g_sample_quality.load();
     if(ImGui::Combo("Motion blur quality",&quality,"Performance (8)\0Quality (16)\0")){g_sample_quality=quality;reshade::set_config_value(nullptr,SECTION,"MotionBlurQuality",quality);}
-    bool lens=g_lens.load();if(ImGui::Checkbox("Peripheral defocus (Remake-level)",&lens)){g_lens=lens;reshade::set_config_value(nullptr,SECTION,"PeripheralDefocus",lens?1:0);}
+    int lens=g_lens.load();if(ImGui::SliderInt("Peripheral defocus",&lens,0,100,"%d%%")){lens=((lens+12)/25)*25;lens=std::clamp(lens,0,100);g_lens=lens;reshade::set_config_value(nullptr,SECTION,"PeripheralDefocus",lens);}
     bool ca=g_ca.load();
     if(ImGui::Checkbox("Chromatic aberration",&ca)){g_ca=ca;reshade::set_config_value(nullptr,SECTION,"ChromaticAberration",ca?1:0);}
     ImGui::TextWrapped("Native fallback if target shaders are not matched.");
@@ -857,7 +901,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
         if (!reshade::register_addon(module))
             return FALSE;
         open_log(module);
-        mb_log("Camera Motion Blur (FF7 Rebirth) v2.1 Remake-level defocus loaded");
+        mb_log("Camera Motion Blur (FF7 Rebirth) v2.2 Remake-style defocus slider loaded");
         reshade::register_event<reshade::addon_event::init_device>(on_init_device);
         reshade::register_event<reshade::addon_event::destroy_device>(on_destroy_device);
         reshade::register_event<reshade::addon_event::init_pipeline_layout>(on_init_pipeline_layout);
