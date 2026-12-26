@@ -67,7 +67,7 @@ jobs:
       - name: Upload add-on
         uses: actions/upload-artifact@v4
         with:
-          name: FF7Rebirth-Defocus-v2.1-experimental
+          name: FF7Rebirth-Defocus-v2.2-experimental
           path: |
             build/out/Release/FF7RebirthCameraMotionBlur.addon
             NATIVE-LOOK-NOTICE.txt
