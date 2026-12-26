@@ -36,7 +36,7 @@ float3 dispersed_color(float2 p,float3 center) {
     center=float3(a.r,center.g,b.b);
 #endif
 #ifdef LENS
-    float k=smoothstep(.30,.68,length(r)); float2 d=float2(1.35,1.35)*k;
+    float k=smoothstep(.30,.68,length(r)); float2 d=float2(1.8,1.8)*k;
     return lerp(center,.25*(bilinear_color(p+(d)).rgb+bilinear_color(p+(-d)).rgb+bilinear_color(p+(float2(d.x,-d.y))).rgb+bilinear_color(p+(float2(-d.x,d.y))).rgb),.65*k);
 #endif
 #endif
