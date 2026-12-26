@@ -20,12 +20,12 @@ Release cleanup of the user-tested v1.9 velocity-contract candidate. The active 
 4. Restart the game after changing the renderer (Use this add-on's blur).
 
 ## Settings
-Peripheral defocus now defaults to enabled on fresh installs and uses the same 1.8-pixel diagonal sampling radius and 0.65 peripheral blend as the FF7 Remake implementation. Existing `PeripheralDefocus=0` configurations remain respected; enable **Peripheral defocus (Remake-level)** in the overlay if upgrading an older configuration.
+Peripheral defocus defaults to 100% on fresh installs and has a simple 0–100% slider in 25% steps (0, 25, 50, 75, 100). The 100% setting preserves the original 1.8-pixel diagonal sampling radius and 0.65 peripheral blend; lower values scale both radius and blend. Chromatic aberration remains an independent toggle. Existing `PeripheralDefocus` values are clamped to 0–100; older boolean values of 0 or 1 are interpreted as 0% or 1% (round to 0% on the slider).
 
 New configuration defaults: Enabled, custom renderer, Motion blur 100%, Overall scale 70%, Maximum blur length 2%, Keep near things sharp 0 m. Existing configuration values are respected. Advanced diagnostics retains velocity visualization and sharp-zone testing; leave both off for gameplay. In quality mode Enabled off zeros shutter rather than unloading the pipeline.
 
 ## Build
-Upload the complete source tree including `.github/workflows/build.yml` to GitHub and run Build FF7 Rebirth Camera Motion Blur. Download the v2.0 RC artifact. Local Windows builds can use `build.ps1` with a ReShade 6.8.0 recursive checkout and DXC. The workflow fetches DXC's latest release as in v1.9.
+Upload the complete source tree including `.github/workflows/build.yml` to GitHub and run Build FF7 Rebirth Camera Motion Blur. Download the v2.2 experimental artifact. Local Windows builds can use `build.ps1` with a ReShade 6.8.0 recursive checkout and DXC. The workflow fetches DXC's latest release as in v1.9.
 
 ## Changes since v1.9
 - Removed shader inventory, bytecode dumping and capture-only pipeline creation callback.
