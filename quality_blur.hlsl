@@ -3,6 +3,9 @@
 #ifndef BLUR_TAPS
 #define BLUR_TAPS 8
 #endif
+#ifndef LENS_STRENGTH
+#define LENS_STRENGTH 1.0
+#endif
 cbuffer Globals : register(b0) {
     float4 G[23];
 };
@@ -36,8 +39,8 @@ float3 dispersed_color(float2 p,float3 center) {
     center=float3(a.r,center.g,b.b);
 #endif
 #ifdef LENS
-    float k=smoothstep(.30,.68,length(r)); float2 d=float2(1.8,1.8)*k;
-    return lerp(center,.25*(bilinear_color(p+(d)).rgb+bilinear_color(p+(-d)).rgb+bilinear_color(p+(float2(d.x,-d.y))).rgb+bilinear_color(p+(float2(-d.x,d.y))).rgb),.65*k);
+    float k=smoothstep(.30,.68,length(r)); float s=LENS_STRENGTH; float2 d=float2(1.8,1.8)*k*s;
+    return lerp(center,.25*(bilinear_color(p+(d)).rgb+bilinear_color(p+(-d)).rgb+bilinear_color(p+(float2(d.x,-d.y))).rgb+bilinear_color(p+(float2(-d.x,d.y))).rgb),.65*k*s);
 #endif
 #endif
     return center;
