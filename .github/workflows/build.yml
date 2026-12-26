@@ -3,7 +3,7 @@ name: Build FF7 Rebirth Camera Motion Blur
 on:
   workflow_dispatch:
   push:
-    branches: [ ff7-rebirth ]
+    branches: [ ff7-rebirth, experiment/rebirth-remake-level-defocus ]
     paths:
       - 'ff7rebirth.cpp'
       - 'native_look.h'
@@ -67,7 +67,7 @@ jobs:
       - name: Upload add-on
         uses: actions/upload-artifact@v4
         with:
-          name: FF7Rebirth-NativeLook-experimental
+          name: FF7Rebirth-Defocus-v2.1-experimental
           path: |
             build/out/Release/FF7RebirthCameraMotionBlur.addon
             NATIVE-LOOK-NOTICE.txt
