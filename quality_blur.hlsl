@@ -26,7 +26,7 @@ float4 flat_at(float2 p) {
 float smooth01(float x) { x=saturate(x); return x*x*(3.0-2.0*x); }
 float noise(float2 p) { return frac(52.9829189 * frac(dot(floor(p),float2(0.06711056,0.00583715)))); }
 
-// Screen-space Mako/VFX guard. ReShade cannot see Unreal material IDs or the
+// Experimental v2.1 particle-protection pass: screen-space Mako/VFX guard. ReShade cannot see Unreal material IDs or the
 // particle emitter flag, so this deliberately targets only bright, saturated
 // green/cyan energy colors. It is a selective color heuristic, not a true
 // object mask. Keep the thresholds conservative to avoid protecting foliage.
