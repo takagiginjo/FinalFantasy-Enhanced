@@ -20,6 +20,8 @@ Release cleanup of the user-tested v1.9 velocity-contract candidate. The active 
 4. Restart the game after changing the renderer (Use this add-on's blur).
 
 ## Settings
+Peripheral defocus now defaults to enabled on fresh installs and uses the same 1.8-pixel diagonal sampling radius and 0.65 peripheral blend as the FF7 Remake implementation. Existing `PeripheralDefocus=0` configurations remain respected; enable **Peripheral defocus (Remake-level)** in the overlay if upgrading an older configuration.
+
 New configuration defaults: Enabled, custom renderer, Motion blur 100%, Overall scale 70%, Maximum blur length 2%, Keep near things sharp 0 m. Existing configuration values are respected. Advanced diagnostics retains velocity visualization and sharp-zone testing; leave both off for gameplay. In quality mode Enabled off zeros shutter rather than unloading the pipeline.
 
 ## Build
