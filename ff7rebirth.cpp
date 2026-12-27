@@ -42,7 +42,7 @@
 
 using namespace reshade::api;
 
-extern "C" __declspec(dllexport) const char *NAME = "Camera Motion Blur (FF7 Rebirth) v2.0";
+extern "C" __declspec(dllexport) const char *NAME = "Camera Motion Blur (FF7 Rebirth) v2.1 Experimental";
 extern "C" __declspec(dllexport) const char *DESCRIPTION =
     "Adds the camera's motion to the game's motion blur, and keeps near things sharp.";
 
