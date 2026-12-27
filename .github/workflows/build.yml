@@ -3,7 +3,7 @@ name: Build FF7 Rebirth Camera Motion Blur
 on:
   workflow_dispatch:
   push:
-    branches: [ ff7-rebirth ]
+    branches: [ ff7-rebirth, ff7-rebirth-lens-optics-2.1-experimental ]
     paths:
       - 'ff7rebirth.cpp'
       - 'native_look.h'
