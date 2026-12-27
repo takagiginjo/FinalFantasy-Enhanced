@@ -31,13 +31,19 @@ float3 dispersed_color(float2 p,float3 center) {
     float2 size=max(hi-lo,1.0);
     float2 r=(p-lo)/size-0.5;
     #ifdef ENABLE_CA
-    float2 o=r*dot(r,r)*0.003*size;
+    float2 o=r*dot(r,r)*0.006*size;
     float3 a=bilinear_color(p+o).rgb,b=bilinear_color(p-o).rgb;
     center=float3(a.r,center.g,b.b);
 #endif
 #ifdef LENS
-    float k=smoothstep(.30,.68,length(r)); float2 d=float2(1.35,1.35)*k;
-    return lerp(center,.25*(bilinear_color(p+(d)).rgb+bilinear_color(p+(-d)).rgb+bilinear_color(p+(float2(d.x,-d.y))).rgb+bilinear_color(p+(float2(-d.x,d.y))).rgb),.65*k);
+    // Rebirth's previous .30-.68 ramp left too much of the frame untouched.
+    // Pull the transition inward and widen the four-tap footprint to recover
+    // the softer Remake-style peripheral defocus without changing VMB sampling.
+    float k=smoothstep(.24,.62,length(r));
+    float2 d=float2(2.0,2.0)*k;
+    float3 softened=.25*(bilinear_color(p+(d)).rgb+bilinear_color(p+(-d)).rgb+
+                         bilinear_color(p+(float2(d.x,-d.y))).rgb+bilinear_color(p+(float2(-d.x,d.y))).rgb);
+    return lerp(center,softened,.72*k);
 #endif
 #endif
     return center;
