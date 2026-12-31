@@ -3,7 +3,7 @@ name: Build FF7 Rebirth Camera Motion Blur
 on:
   workflow_dispatch:
   push:
-    branches: [ ff7-rebirth, experiment/rebirth-remake-level-defocus, experiment/rebirth-remake-parity ]
+    branches: [ ff7-rebirth, experiment/rebirth-remake-level-defocus, experiment/rebirth-remake-parity, experiment/rebirth-rendergraph-trace ]
     paths:
       - 'ff7rebirth.cpp'
       - 'native_look.h'

@@ -224,6 +224,10 @@ static std::unordered_map<uint64_t, pipeline> g_cache;
 static std::unordered_map<uint64_t, pipeline> g_quality_clones, g_high_clones;
 static std::unordered_map<uint64_t, pipeline> g_ca_lens_clones[5][5], g_high_ca_lens_clones[5][5];
 static std::unordered_map<uint64_t, pipeline> g_forced_clones;
+static std::unordered_map<uint64_t, uint32_t> g_pipeline_crc;
+static std::atomic<bool> g_rendergraph_capture{false};
+static std::atomic<unsigned> g_rendergraph_logs{0};
+static constexpr unsigned MAX_RENDERGRAPH_LOGS = 24000;
 static std::atomic<bool> g_force_pixel{false};
 static std::atomic<unsigned> g_forced_binds{0};
 static std::unordered_set<uint32_t> g_quality_variants;
@@ -234,6 +238,12 @@ static const uint32_t MAX_PARAMS = 16;
 struct cmd_state
 {
     uint64_t compute = 0; // the compute pipeline last bound
+    uint64_t graphics = 0;
+    std::vector<uint64_t> render_targets;
+    uint64_t depth_target = 0;
+    uint64_t last_draw_pipeline = ~uint64_t(0);
+    uint64_t last_draw_targets = ~uint64_t(0);
+    uint64_t last_dispatch_pipeline = ~uint64_t(0);
     bool has[MAX_PARAMS] = {};
     buffer_range cbv[MAX_PARAMS] = {}; // the last root constant buffer set at each parameter
 };
@@ -402,6 +412,7 @@ static void on_init_pipeline(device *dev, pipeline_layout layout, uint32_t count
         if (subobjects[i].type == pipeline_subobject_type::pixel_shader && subobjects[i].count && subobjects[i].data)
         {
             const auto &ps=*static_cast<const shader_desc *>(subobjects[i].data);
+            if (ps.code && ps.code_size) { std::lock_guard<std::recursive_mutex> lock(g_mutex); g_pipeline_crc[pipe.handle] = shader_crc(ps.code, ps.code_size); }
             if (g_own_startup && ps.code && ps.code_size == 11888 && layout.handle)
             {
                 const uint32_t crc = shader_crc(ps.code, ps.code_size);
@@ -486,6 +497,7 @@ static void on_init_pipeline(device *dev, pipeline_layout layout, uint32_t count
         const shader_desc *desc = static_cast<const shader_desc *>(subobjects[i].data);
         if (!desc || !desc->code || desc->code_size == 0)
             continue;
+        { std::lock_guard<std::recursive_mutex> lock(g_mutex); g_pipeline_crc[pipe.handle] = shader_crc(desc->code, desc->code_size); }
         bool by_hash = false;
         if (!is_flatten_shader(desc->code, desc->code_size, &by_hash))
             continue;
@@ -517,6 +529,7 @@ static void on_destroy_pipeline(device *, pipeline pipe)
 {
     if (g_internal) return;
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    g_pipeline_crc.erase(pipe.handle);
     g_quality_confirmed.erase(pipe.handle); g_quality_seen_bound.erase(pipe.handle);
     auto fc = g_forced_clones.find(pipe.handle);
     if (fc != g_forced_clones.end()) { g_quality_retired.push_back(fc->second); g_forced_clones.erase(fc); }
@@ -541,6 +554,7 @@ static void on_bind_pipeline(command_list *cmd, pipeline_stage stages, pipeline 
     if (g_internal) return;
     if ((static_cast<uint32_t>(stages) & static_cast<uint32_t>(pipeline_stage::pixel_shader)) != 0) {
         std::lock_guard<std::recursive_mutex> lock(g_mutex);
+        g_cmds[cmd].graphics = pipe.handle;
         auto qc = g_quality_clones.find(pipe.handle);
         if (g_own_startup && g_quality_pipelines.load() && qc != g_quality_clones.end())
         {
@@ -566,6 +580,63 @@ static void on_bind_pipeline(command_list *cmd, pipeline_stage stages, pipeline 
         return;
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
     g_cmds[cmd].compute = pipe.handle;
+}
+
+static void on_bind_render_targets_and_depth_stencil(command_list *cmd, uint32_t count, const resource_view *rtvs, resource_view dsv)
+{
+    if (g_internal) return;
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    cmd_state &st = g_cmds[cmd];
+    st.render_targets.clear();
+    for (uint32_t i = 0; i < count && rtvs; ++i) {
+        const resource target = cmd->get_device()->get_resource_from_view(rtvs[i]);
+        st.render_targets.push_back(target.handle);
+    }
+    const resource depth = dsv.handle ? cmd->get_device()->get_resource_from_view(dsv) : resource{};
+    st.depth_target = depth.handle;
+}
+
+static uint64_t render_target_signature(const cmd_state &st)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (uint64_t v : st.render_targets) { h ^= v; h *= 1099511628211ull; }
+    h ^= st.depth_target; h *= 1099511628211ull;
+    return h;
+}
+
+static void log_rendergraph_draw(command_list *cmd, const char *kind, uint32_t a, uint32_t b)
+{
+    if (!g_rendergraph_capture.load() || g_rendergraph_logs.load() >= MAX_RENDERGRAPH_LOGS) return;
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    cmd_state &st = g_cmds[cmd];
+    const uint64_t target_sig = render_target_signature(st);
+    if (st.graphics == st.last_draw_pipeline && target_sig == st.last_draw_targets) return;
+    st.last_draw_pipeline = st.graphics;
+    st.last_draw_targets = target_sig;
+    const auto it = g_pipeline_crc.find(st.graphics);
+    const uint32_t crc = it == g_pipeline_crc.end() ? 0u : it->second;
+    char targets[256] = {};
+    size_t used = 0;
+    for (size_t i = 0; i < st.render_targets.size() && used < sizeof(targets); ++i) {
+        const int n = snprintf(targets + used, sizeof(targets) - used, "%s%llX", i ? "," : "", static_cast<unsigned long long>(st.render_targets[i]));
+        if (n <= 0) break;
+        used += static_cast<size_t>(n) < sizeof(targets) - used ? static_cast<size_t>(n) : sizeof(targets) - used;
+    }
+    mb_log("RG DRAW frame=%u cmd=%p kind=%s args=%u,%u pso=%llX ps_crc=%08X rt=[%s] ds=%llX",
+           g_frame, reinterpret_cast<void *>(cmd), kind, a, b, static_cast<unsigned long long>(st.graphics), crc,
+           targets, static_cast<unsigned long long>(st.depth_target));
+    ++g_rendergraph_logs;
+}
+
+static bool on_draw(command_list *cmd, uint32_t vertex_count, uint32_t instance_count, uint32_t, uint32_t)
+{
+    log_rendergraph_draw(cmd, "draw", vertex_count, instance_count);
+    return false;
+}
+static bool on_draw_indexed(command_list *cmd, uint32_t index_count, uint32_t instance_count, uint32_t, int32_t, uint32_t)
+{
+    log_rendergraph_draw(cmd, "draw_indexed", index_count, instance_count);
+    return false;
 }
 
 static void on_push_descriptors(command_list *cmd, shader_stage stages, pipeline_layout, uint32_t param,
@@ -757,9 +828,21 @@ static bool replace_flatten(command_list *cmd, flatten_info &fi, cmd_state &st, 
 
 static bool on_dispatch(command_list *cmd, uint32_t gx, uint32_t gy, uint32_t gz)
 {
-    if (g_internal || (!g_settings.enabled && !(g_own_startup && g_quality_pipelines.load())))
-        return false;
+    if (g_internal) return false;
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    auto &state = g_cmds[cmd];
+    if (g_rendergraph_capture.load() && g_rendergraph_logs.load() < MAX_RENDERGRAPH_LOGS &&
+        state.compute != state.last_dispatch_pipeline)
+    {
+        state.last_dispatch_pipeline = state.compute;
+        const auto crc_it = g_pipeline_crc.find(state.compute);
+        const uint32_t crc = crc_it == g_pipeline_crc.end() ? 0u : crc_it->second;
+        mb_log("RG DISPATCH frame=%u cmd=%p pso=%llX cs_crc=%08X groups=%u,%u,%u",
+               g_frame, reinterpret_cast<void *>(cmd), static_cast<unsigned long long>(state.compute), crc, gx, gy, gz);
+        ++g_rendergraph_logs;
+    }
+    if (!g_settings.enabled && !(g_own_startup && g_quality_pipelines.load()))
+        return false;
     const auto st = g_cmds.find(cmd);
     if (st == g_cmds.end())
         return false;
@@ -892,6 +975,14 @@ static void draw_window(effect_runtime *)
 
     if (ImGui::TreeNode("Advanced diagnostics"))
     {
+        bool capture = g_rendergraph_capture.load();
+        if (ImGui::Checkbox("Capture render graph trace", &capture)) {
+            g_rendergraph_logs = 0;
+            g_rendergraph_capture = capture;
+            mb_log("RG CAPTURE %s (limit %u events); reproduce a camera pan/reflection scene, then disable capture",
+                   capture ? "START" : "STOP", MAX_RENDERGRAPH_LOGS);
+        }
+        ImGui::TextDisabled("Render graph events: %u / %u | see the add-on .log", g_rendergraph_logs.load(), MAX_RENDERGRAPH_LOGS);
         ImGui::TextDisabled("Quality cloned PSOs: %u | confirmed rebinds: %u", g_quality_pipelines.load(), g_quality_binds.load());
         bool force_pixel = g_force_pixel.load();
         if (ImGui::Checkbox("Visualize velocity (red X, green Y, blue tile)", &force_pixel)) g_force_pixel = force_pixel;
@@ -932,6 +1023,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
         reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
         reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
         reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind_pipeline);
+        reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind_render_targets_and_depth_stencil);
+        reshade::register_event<reshade::addon_event::draw>(on_draw);
+        reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
         reshade::register_event<reshade::addon_event::push_descriptors>(on_push_descriptors);
         reshade::register_event<reshade::addon_event::bind_descriptor_tables>(on_bind_descriptor_tables);
         reshade::register_event<reshade::addon_event::update_descriptor_tables>(on_update_descriptor_tables);
