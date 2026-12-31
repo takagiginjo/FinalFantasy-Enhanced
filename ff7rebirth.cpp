@@ -529,6 +529,7 @@ static void on_destroy_pipeline(device *, pipeline pipe)
 {
     if (g_internal) return;
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    g_pipeline_crc.erase(pipe.handle);
     g_quality_confirmed.erase(pipe.handle); g_quality_seen_bound.erase(pipe.handle);
     auto fc = g_forced_clones.find(pipe.handle);
     if (fc != g_forced_clones.end()) { g_quality_retired.push_back(fc->second); g_forced_clones.erase(fc); }
