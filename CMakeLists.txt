@@ -577,7 +577,7 @@ add_library(FF7RebirthCameraMotionBlur MODULE
     "${SHADER_HEADER}"
     "${QUALITY_HEADER}"
     "${HIGH_QUALITY_HEADER}"
-    "${CA_LENS_HEADERS}"
+    ${CA_LENS_HEADERS}
     "${FORCED_QUALITY_HEADER}"
 )
 
