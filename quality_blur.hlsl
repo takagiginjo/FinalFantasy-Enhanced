@@ -3,8 +3,11 @@
 #ifndef BLUR_TAPS
 #define BLUR_TAPS 8
 #endif
+#ifndef CA_STRENGTH
+#define CA_STRENGTH 0
+#endif
 #ifndef LENS_STRENGTH
-#define LENS_STRENGTH 1.0
+#define LENS_STRENGTH 0
 #endif
 cbuffer Globals : register(b0) {
     float4 G[23];
@@ -29,17 +32,18 @@ float4 flat_at(float2 p) {
 float smooth01(float x) { x=saturate(x); return x*x*(3.0-2.0*x); }
 float noise(float2 p) { return frac(52.9829189 * frac(dot(floor(p),float2(0.06711056,0.00583715)))); }
 float3 dispersed_color(float2 p,float3 center) {
-#if defined(ENABLE_CA) || defined(LENS)
+#if CA_STRENGTH > 0 || LENS_STRENGTH > 0
     float2 lo=float2(color_min()), hi=float2(color_max())+1.0;
     float2 size=max(hi-lo,1.0);
     float2 r=(p-lo)/size-0.5;
-    #ifdef ENABLE_CA
-    float2 o=r*dot(r,r)*0.003*size;
+    #if CA_STRENGTH > 0
+    float ca_strength=float(CA_STRENGTH)/100.0;
+    float2 o=r*dot(r,r)*0.003*size*ca_strength;
     float3 a=bilinear_color(p+o).rgb,b=bilinear_color(p-o).rgb;
     center=float3(a.r,center.g,b.b);
 #endif
-#ifdef LENS
-    float k=smoothstep(.30,.68,length(r)); float s=LENS_STRENGTH; float2 d=float2(1.8,1.8)*k*s;
+#if LENS_STRENGTH > 0
+    float k=smoothstep(.30,.68,length(r)); float s=float(LENS_STRENGTH)/100.0; float2 d=float2(1.8,1.8)*k*s;
     return lerp(center,.25*(bilinear_color(p+(d)).rgb+bilinear_color(p+(-d)).rgb+bilinear_color(p+(float2(d.x,-d.y))).rgb+bilinear_color(p+(float2(-d.x,d.y))).rgb),.65*k*s);
 #endif
 #endif

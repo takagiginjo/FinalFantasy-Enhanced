@@ -19,24 +19,56 @@
 
 #include <quality_blur.h>
 #include <quality_high.h>
-#include <quality_ca.h>
-#include <quality_lens.h>
-#include <quality_high_lens.h>
-#include <quality_both.h>
-#include <quality_high_both.h>
-#include <quality_lens25.h>
-#include <quality_high_lens25.h>
-#include <quality_both25.h>
-#include <quality_high_both25.h>
-#include <quality_lens50.h>
-#include <quality_high_lens50.h>
-#include <quality_both50.h>
-#include <quality_high_both50.h>
-#include <quality_lens75.h>
-#include <quality_high_lens75.h>
-#include <quality_both75.h>
-#include <quality_high_both75.h>
-#include <quality_high_ca.h>
+#include <ca_lens_0_0.h>
+#include <ca_lens_0_0_high.h>
+#include <ca_lens_0_1.h>
+#include <ca_lens_0_1_high.h>
+#include <ca_lens_0_2.h>
+#include <ca_lens_0_2_high.h>
+#include <ca_lens_0_3.h>
+#include <ca_lens_0_3_high.h>
+#include <ca_lens_0_4.h>
+#include <ca_lens_0_4_high.h>
+#include <ca_lens_1_0.h>
+#include <ca_lens_1_0_high.h>
+#include <ca_lens_1_1.h>
+#include <ca_lens_1_1_high.h>
+#include <ca_lens_1_2.h>
+#include <ca_lens_1_2_high.h>
+#include <ca_lens_1_3.h>
+#include <ca_lens_1_3_high.h>
+#include <ca_lens_1_4.h>
+#include <ca_lens_1_4_high.h>
+#include <ca_lens_2_0.h>
+#include <ca_lens_2_0_high.h>
+#include <ca_lens_2_1.h>
+#include <ca_lens_2_1_high.h>
+#include <ca_lens_2_2.h>
+#include <ca_lens_2_2_high.h>
+#include <ca_lens_2_3.h>
+#include <ca_lens_2_3_high.h>
+#include <ca_lens_2_4.h>
+#include <ca_lens_2_4_high.h>
+#include <ca_lens_3_0.h>
+#include <ca_lens_3_0_high.h>
+#include <ca_lens_3_1.h>
+#include <ca_lens_3_1_high.h>
+#include <ca_lens_3_2.h>
+#include <ca_lens_3_2_high.h>
+#include <ca_lens_3_3.h>
+#include <ca_lens_3_3_high.h>
+#include <ca_lens_3_4.h>
+#include <ca_lens_3_4_high.h>
+#include <ca_lens_4_0.h>
+#include <ca_lens_4_0_high.h>
+#include <ca_lens_4_1.h>
+#include <ca_lens_4_1_high.h>
+#include <ca_lens_4_2.h>
+#include <ca_lens_4_2_high.h>
+#include <ca_lens_4_3.h>
+#include <ca_lens_4_3_high.h>
+#include <ca_lens_4_4.h>
+#include <ca_lens_4_4_high.h>
 #include <quality_forced.h>
 #include <flatten.h> // generated from shaders/flatten.hlsl by dxc: flatten_cs (DXIL)
 
@@ -74,7 +106,7 @@ struct settings
 };
 static settings g_settings;
 static std::atomic<int> g_sample_quality{0};
-static std::atomic<bool> g_ca{false};
+static std::atomic<int> g_ca{0};
 static std::atomic<int> g_lens{100};
 static std::atomic<bool> g_own_requested{true};
 static std::atomic<bool> g_own_startup{true};
@@ -89,7 +121,7 @@ static void load_settings()
     native_look::load();
     int ca=0;
     reshade::get_config_value(nullptr,SECTION,"ChromaticAberration",ca);
-    g_ca=ca!=0;int lens=100;reshade::get_config_value(nullptr,SECTION,"PeripheralDefocus",lens);if(lens==1)lens=100; // Preserve the legacy boolean "on" value as full strength.
+    ca=std::clamp(ca,0,100); g_ca=((ca+12)/25)*25;int lens=100;reshade::get_config_value(nullptr,SECTION,"PeripheralDefocus",lens);if(lens==1)lens=100; // Preserve the legacy boolean "on" value as full strength.
     lens=std::clamp(lens,0,100);g_lens=((lens+12)/25)*25; // Persisted values snap to the five compiled shader strengths.
     int quality=0;
     reshade::get_config_value(nullptr, SECTION, "MotionBlurQuality", quality);
@@ -189,8 +221,8 @@ static std::unordered_map<uint64_t, flatten_info> g_flatten;
 static thread_local bool g_internal = false;
 struct internal_scope { internal_scope() { g_internal = true; } ~internal_scope() { g_internal = false; } };
 static std::unordered_map<uint64_t, pipeline> g_cache;
-static std::unordered_map<uint64_t, pipeline> g_quality_clones, g_high_clones, g_ca_clones, g_high_ca_clones,g_lens_clones,g_high_lens_clones,g_both_clones,g_high_both_clones;
-static std::unordered_map<uint64_t, pipeline> g_lens_level_clones[3], g_high_lens_level_clones[3], g_both_level_clones[3], g_high_both_level_clones[3];
+static std::unordered_map<uint64_t, pipeline> g_quality_clones, g_high_clones;
+static std::unordered_map<uint64_t, pipeline> g_ca_lens_clones[5][5], g_high_ca_lens_clones[5][5];
 static std::unordered_map<uint64_t, pipeline> g_forced_clones;
 static std::atomic<bool> g_force_pixel{false};
 static std::atomic<unsigned> g_forced_binds{0};
@@ -392,46 +424,41 @@ static void on_init_pipeline(device *dev, pipeline_layout layout, uint32_t count
                             replacement.code_size=sizeof(quality_high_ps);
                             pipeline high{};
                             if(dev->create_pipeline(layout,count,clone.data(),&high)&&high.handle)g_high_clones.emplace(pipe.handle,high);
-                            replacement.code=quality_ca_ps; replacement.code_size=sizeof(quality_ca_ps);
-                            pipeline ca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&ca)&&ca.handle)g_ca_clones.emplace(pipe.handle,ca);
-                            replacement.code=quality_high_ca_ps; replacement.code_size=sizeof(quality_high_ca_ps);
-                            pipeline hca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&hca)&&hca.handle)g_high_ca_clones.emplace(pipe.handle,hca);
-{replacement.code=quality_lens_ps; replacement.code_size=sizeof(quality_lens_ps);
-                            pipeline ca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&ca)&&ca.handle)g_lens_clones.emplace(pipe.handle,ca);
-                            replacement.code=quality_high_lens_ps; replacement.code_size=sizeof(quality_high_lens_ps);
-                            pipeline hca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&hca)&&hca.handle)g_high_lens_clones.emplace(pipe.handle,hca);}
-
-{replacement.code=quality_both_ps; replacement.code_size=sizeof(quality_both_ps);
-                            pipeline ca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&ca)&&ca.handle)g_both_clones.emplace(pipe.handle,ca);
-                            replacement.code=quality_high_both_ps; replacement.code_size=sizeof(quality_high_both_ps);
-                            pipeline hca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&hca)&&hca.handle)g_high_both_clones.emplace(pipe.handle,hca);}
-
-                            // Intermediate Remake-style defocus strengths. The 100% variants above
-                            // remain the reference; each strength is a precompiled PSO permutation.
+                                                        // Independent CA and peripheral-defocus levels; each combination is a cached PSO.
                             {
-                                const void *lens8[3] = {quality_lens25_ps, quality_lens50_ps, quality_lens75_ps};
-                                const size_t lens8_size[3] = {sizeof(quality_lens25_ps), sizeof(quality_lens50_ps), sizeof(quality_lens75_ps)};
-                                const void *lens16[3] = {quality_high_lens25_ps, quality_high_lens50_ps, quality_high_lens75_ps};
-                                const size_t lens16_size[3] = {sizeof(quality_high_lens25_ps), sizeof(quality_high_lens50_ps), sizeof(quality_high_lens75_ps)};
-                                const void *both8[3] = {quality_both25_ps, quality_both50_ps, quality_both75_ps};
-                                const size_t both8_size[3] = {sizeof(quality_both25_ps), sizeof(quality_both50_ps), sizeof(quality_both75_ps)};
-                                const void *both16[3] = {quality_high_both25_ps, quality_high_both50_ps, quality_high_both75_ps};
-                                const size_t both16_size[3] = {sizeof(quality_high_both25_ps), sizeof(quality_high_both50_ps), sizeof(quality_high_both75_ps)};
-                                for (int level = 0; level < 3; ++level) {
-                                    replacement.code = lens8[level]; replacement.code_size = lens8_size[level];
-                                    pipeline l8{}; if (dev->create_pipeline(layout,count,clone.data(),&l8)&&l8.handle) g_lens_level_clones[level].emplace(pipe.handle,l8);
-                                    replacement.code = lens16[level]; replacement.code_size = lens16_size[level];
-                                    pipeline l16{}; if (dev->create_pipeline(layout,count,clone.data(),&l16)&&l16.handle) g_high_lens_level_clones[level].emplace(pipe.handle,l16);
-                                    replacement.code = both8[level]; replacement.code_size = both8_size[level];
-                                    pipeline b8{}; if (dev->create_pipeline(layout,count,clone.data(),&b8)&&b8.handle) g_both_level_clones[level].emplace(pipe.handle,b8);
-                                    replacement.code = both16[level]; replacement.code_size = both16_size[level];
-                                    pipeline b16{}; if (dev->create_pipeline(layout,count,clone.data(),&b16)&&b16.handle) g_high_both_level_clones[level].emplace(pipe.handle,b16);
+                                const void *variants8[5][5] = {
+                                    {ca_lens_0_0_ps, ca_lens_0_1_ps, ca_lens_0_2_ps, ca_lens_0_3_ps, ca_lens_0_4_ps},
+                                    {ca_lens_1_0_ps, ca_lens_1_1_ps, ca_lens_1_2_ps, ca_lens_1_3_ps, ca_lens_1_4_ps},
+                                    {ca_lens_2_0_ps, ca_lens_2_1_ps, ca_lens_2_2_ps, ca_lens_2_3_ps, ca_lens_2_4_ps},
+                                    {ca_lens_3_0_ps, ca_lens_3_1_ps, ca_lens_3_2_ps, ca_lens_3_3_ps, ca_lens_3_4_ps},
+                                    {ca_lens_4_0_ps, ca_lens_4_1_ps, ca_lens_4_2_ps, ca_lens_4_3_ps, ca_lens_4_4_ps}
+                                };
+                                const size_t sizes8[5][5] = {
+                                    {sizeof(ca_lens_0_0_ps), sizeof(ca_lens_0_1_ps), sizeof(ca_lens_0_2_ps), sizeof(ca_lens_0_3_ps), sizeof(ca_lens_0_4_ps)},
+                                    {sizeof(ca_lens_1_0_ps), sizeof(ca_lens_1_1_ps), sizeof(ca_lens_1_2_ps), sizeof(ca_lens_1_3_ps), sizeof(ca_lens_1_4_ps)},
+                                    {sizeof(ca_lens_2_0_ps), sizeof(ca_lens_2_1_ps), sizeof(ca_lens_2_2_ps), sizeof(ca_lens_2_3_ps), sizeof(ca_lens_2_4_ps)},
+                                    {sizeof(ca_lens_3_0_ps), sizeof(ca_lens_3_1_ps), sizeof(ca_lens_3_2_ps), sizeof(ca_lens_3_3_ps), sizeof(ca_lens_3_4_ps)},
+                                    {sizeof(ca_lens_4_0_ps), sizeof(ca_lens_4_1_ps), sizeof(ca_lens_4_2_ps), sizeof(ca_lens_4_3_ps), sizeof(ca_lens_4_4_ps)}
+                                };
+                                const void *variants16[5][5] = {
+                                    {ca_lens_0_0_high_ps, ca_lens_0_1_high_ps, ca_lens_0_2_high_ps, ca_lens_0_3_high_ps, ca_lens_0_4_high_ps},
+                                    {ca_lens_1_0_high_ps, ca_lens_1_1_high_ps, ca_lens_1_2_high_ps, ca_lens_1_3_high_ps, ca_lens_1_4_high_ps},
+                                    {ca_lens_2_0_high_ps, ca_lens_2_1_high_ps, ca_lens_2_2_high_ps, ca_lens_2_3_high_ps, ca_lens_2_4_high_ps},
+                                    {ca_lens_3_0_high_ps, ca_lens_3_1_high_ps, ca_lens_3_2_high_ps, ca_lens_3_3_high_ps, ca_lens_3_4_high_ps},
+                                    {ca_lens_4_0_high_ps, ca_lens_4_1_high_ps, ca_lens_4_2_high_ps, ca_lens_4_3_high_ps, ca_lens_4_4_high_ps}
+                                };
+                                const size_t sizes16[5][5] = {
+                                    {sizeof(ca_lens_0_0_high_ps), sizeof(ca_lens_0_1_high_ps), sizeof(ca_lens_0_2_high_ps), sizeof(ca_lens_0_3_high_ps), sizeof(ca_lens_0_4_high_ps)},
+                                    {sizeof(ca_lens_1_0_high_ps), sizeof(ca_lens_1_1_high_ps), sizeof(ca_lens_1_2_high_ps), sizeof(ca_lens_1_3_high_ps), sizeof(ca_lens_1_4_high_ps)},
+                                    {sizeof(ca_lens_2_0_high_ps), sizeof(ca_lens_2_1_high_ps), sizeof(ca_lens_2_2_high_ps), sizeof(ca_lens_2_3_high_ps), sizeof(ca_lens_2_4_high_ps)},
+                                    {sizeof(ca_lens_3_0_high_ps), sizeof(ca_lens_3_1_high_ps), sizeof(ca_lens_3_2_high_ps), sizeof(ca_lens_3_3_high_ps), sizeof(ca_lens_3_4_high_ps)},
+                                    {sizeof(ca_lens_4_0_high_ps), sizeof(ca_lens_4_1_high_ps), sizeof(ca_lens_4_2_high_ps), sizeof(ca_lens_4_3_high_ps), sizeof(ca_lens_4_4_high_ps)}
+                                };
+                                for (int ca = 0; ca < 5; ++ca) for (int lens = 0; lens < 5; ++lens) {
+                                    replacement.code = variants8[ca][lens]; replacement.code_size = sizes8[ca][lens];
+                                    pipeline p8{}; if (dev->create_pipeline(layout,count,clone.data(),&p8)&&p8.handle) g_ca_lens_clones[ca][lens].emplace(pipe.handle,p8);
+                                    replacement.code = variants16[ca][lens]; replacement.code_size = sizes16[ca][lens];
+                                    pipeline p16{}; if (dev->create_pipeline(layout,count,clone.data(),&p16)&&p16.handle) g_high_ca_lens_clones[ca][lens].emplace(pipe.handle,p16);
                                 }
                             }
 
@@ -493,8 +520,7 @@ static void on_destroy_pipeline(device *, pipeline pipe)
     g_quality_confirmed.erase(pipe.handle); g_quality_seen_bound.erase(pipe.handle);
     auto fc = g_forced_clones.find(pipe.handle);
     if (fc != g_forced_clones.end()) { g_quality_retired.push_back(fc->second); g_forced_clones.erase(fc); }
-    for(auto* m:{&g_ca_clones,&g_high_ca_clones,&g_lens_clones,&g_high_lens_clones,&g_both_clones,&g_high_both_clones}){auto it=m->find(pipe.handle);if(it!=m->end()){g_quality_retired.push_back(it->second);m->erase(it);}}
-    for (int level=0; level<3; ++level) for (auto *m : {&g_lens_level_clones[level], &g_high_lens_level_clones[level], &g_both_level_clones[level], &g_high_both_level_clones[level]}) { auto it=m->find(pipe.handle); if(it!=m->end()){g_quality_retired.push_back(it->second);m->erase(it);} }
+    for (int ca=0; ca<5; ++ca) for (int lens=0; lens<5; ++lens) { for (auto *m : {&g_ca_lens_clones[ca][lens], &g_high_ca_lens_clones[ca][lens]}) { auto it=m->find(pipe.handle); if(it!=m->end()){g_quality_retired.push_back(it->second);m->erase(it);} } }
     auto hc = g_high_clones.find(pipe.handle);
     if(hc != g_high_clones.end()){g_quality_retired.push_back(hc->second);g_high_clones.erase(hc);}
     auto qc = g_quality_clones.find(pipe.handle);
@@ -523,11 +549,9 @@ static void on_bind_pipeline(command_list *cmd, pipeline_stage stages, pipeline 
             const bool force = g_force_pixel.load() && g_settings.enabled.load() && fc != g_forced_clones.end();
             auto hc=g_high_clones.find(pipe.handle);
             pipeline chosen=g_sample_quality.load() && hc!=g_high_clones.end()?hc->second:qc->second;
-            { const bool ca=g_ca.load(); const int lens=std::clamp(g_lens.load(),0,100); const bool hi=g_sample_quality.load()!=0;
-                if(lens>0){
-                    if(lens>=100){auto &m=ca?(hi?g_high_both_clones:g_both_clones):(hi?g_high_lens_clones:g_lens_clones);auto it=m.find(pipe.handle);if(it!=m.end())chosen=it->second;}
-                    else {const int level=(lens+12)/25-1;auto &m=ca?(hi?g_high_both_level_clones[level]:g_both_level_clones[level]):(hi?g_high_lens_level_clones[level]:g_lens_level_clones[level]);auto it=m.find(pipe.handle);if(it!=m.end())chosen=it->second;}
-                } else if(ca){auto &m=hi?g_high_ca_clones:g_ca_clones;auto it=m.find(pipe.handle);if(it!=m.end())chosen=it->second;}
+            { const int ca=std::clamp((g_ca.load()+12)/25,0,4); const int lens=std::clamp((g_lens.load()+12)/25,0,4); const bool hi=g_sample_quality.load()!=0;
+                auto &m=hi?g_high_ca_lens_clones[ca][lens]:g_ca_lens_clones[ca][lens];
+                auto it=m.find(pipe.handle); if(it!=m.end()) chosen=it->second;
             }
             cmd->bind_pipeline(pipeline_stage::all_graphics,force?fc->second:chosen);
             if (force && ++g_forced_binds == 1) mb_log("VELOCITY VIEW: first diagnostic filter rebind");
@@ -778,8 +802,7 @@ static void on_destroy_device(device *dev)
     g_forced_clones.clear(); g_forced_binds = 0; g_force_pixel = false;
     for(const auto &kv:g_high_clones)dev->destroy_pipeline(kv.second);
     g_high_clones.clear();
-    for(auto* m:{&g_ca_clones,&g_high_ca_clones,&g_lens_clones,&g_high_lens_clones,&g_both_clones,&g_high_both_clones}){for(const auto &kv:*m)dev->destroy_pipeline(kv.second);m->clear();}
-    for (int level=0; level<3; ++level) for (auto *m : {&g_lens_level_clones[level], &g_high_lens_level_clones[level], &g_both_level_clones[level], &g_high_both_level_clones[level]}) { for(const auto &kv:*m) dev->destroy_pipeline(kv.second); m->clear(); }
+    for (int ca=0; ca<5; ++ca) for (int lens=0; lens<5; ++lens) { for (const auto &kv:g_ca_lens_clones[ca][lens]) dev->destroy_pipeline(kv.second); g_ca_lens_clones[ca][lens].clear(); for (const auto &kv:g_high_ca_lens_clones[ca][lens]) dev->destroy_pipeline(kv.second); g_high_ca_lens_clones[ca][lens].clear(); }
     g_quality_clones.clear(); g_quality_retired.clear(); g_quality_variants.clear();
     g_quality_pipelines = 0; g_quality_binds = 0;
     g_flatten.clear();
@@ -829,8 +852,8 @@ static void draw_window(effect_runtime *)
     int quality=g_sample_quality.load();
     if(ImGui::Combo("Motion blur quality",&quality,"Performance (8)\0Quality (16)\0")){g_sample_quality=quality;reshade::set_config_value(nullptr,SECTION,"MotionBlurQuality",quality);}
     int lens=g_lens.load();if(ImGui::SliderInt("Peripheral defocus",&lens,0,100,"%d%%")){lens=((lens+12)/25)*25;lens=std::clamp(lens,0,100);g_lens=lens;reshade::set_config_value(nullptr,SECTION,"PeripheralDefocus",lens);}
-    bool ca=g_ca.load();
-    if(ImGui::Checkbox("Chromatic aberration",&ca)){g_ca=ca;reshade::set_config_value(nullptr,SECTION,"ChromaticAberration",ca?1:0);}
+    int ca=g_ca.load();
+    if(ImGui::SliderInt("Chromatic aberration",&ca,0,100,"%d%%")){ca=((ca+12)/25)*25;ca=std::clamp(ca,0,100);g_ca=ca;reshade::set_config_value(nullptr,SECTION,"ChromaticAberration",ca);}
     ImGui::TextWrapped("Native fallback if target shaders are not matched.");
     int blur = int(std::lround(g_settings.strength * 100.0f));
     if (ImGui::SliderInt("Motion blur intensity", &blur, 0, 100, "%d%%"))
