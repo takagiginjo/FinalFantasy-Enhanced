@@ -19,12 +19,6 @@
 
 #include <quality_blur.h>
 #include <quality_high.h>
-#include <quality_ca.h>
-#include <quality_lens.h>
-#include <quality_high_lens.h>
-#include <quality_both.h>
-#include <quality_high_both.h>
-#include <quality_high_ca.h>
 #include <quality_forced.h>
 #include <flatten.h> // generated from shaders/flatten.hlsl by dxc: flatten_cs (DXIL)
 
@@ -42,7 +36,7 @@
 
 using namespace reshade::api;
 
-extern "C" __declspec(dllexport) const char *NAME = "Camera Motion Blur (FF7 Rebirth) v2.0";
+extern "C" __declspec(dllexport) const char *NAME = "Camera Motion Blur (FF7 Rebirth) v2.3";
 extern "C" __declspec(dllexport) const char *DESCRIPTION =
     "Adds the camera's motion to the game's motion blur, and keeps near things sharp.";
 
@@ -62,7 +56,10 @@ struct settings
 };
 static settings g_settings;
 static std::atomic<int> g_sample_quality{0};
-static std::atomic<bool> g_ca{false},g_lens{false};
+static std::atomic<int> g_lens{100};
+static std::atomic<int> g_lens_radius{50};
+static std::atomic<int> g_ca_level{0};
+static std::atomic<int> g_trail{35};   // particle trail suppression
 static std::atomic<bool> g_own_requested{true};
 static std::atomic<bool> g_own_startup{true};
 static std::atomic<unsigned> g_quality_pipelines{0};
@@ -74,9 +71,18 @@ static std::unordered_set<uint64_t> g_quality_confirmed, g_quality_seen_bound;
 static void load_settings()
 {
     native_look::load();
-    int ca=0;
-    reshade::get_config_value(nullptr,SECTION,"ChromaticAberration",ca);
-    g_ca=ca!=0;int lens=ca;reshade::get_config_value(nullptr,SECTION,"PeripheralDefocus",lens);g_lens=lens!=0;
+    // Peripheral defocus: intensity and radius, continuous. 0 is off.
+    int lens=100,radius=50;
+    reshade::get_config_value(nullptr,SECTION,"PeripheralDefocus",lens);
+    if(lens==1)lens=100; // the legacy boolean "on"
+    reshade::get_config_value(nullptr,SECTION,"PeripheralDefocusRadius",radius);
+    g_lens=std::clamp(lens,0,100);g_lens_radius=std::clamp(radius,0,100);
+    // Chromatic aberration: a 0..100 slider now. The old key was an on/off switch: on is 50, the old strength.
+    int ca=-1;
+    reshade::get_config_value(nullptr,SECTION,"ChromaticAberrationIntensity",ca);
+    if(ca<0){int legacy=0;reshade::get_config_value(nullptr,SECTION,"ChromaticAberration",legacy);ca=legacy!=0?50:0;}
+    g_ca_level=std::clamp(ca,0,100);
+    int trail=35;reshade::get_config_value(nullptr,SECTION,"ParticleTrailSuppression",trail);g_trail=std::clamp(trail,0,100);
     int quality=0;
     reshade::get_config_value(nullptr, SECTION, "MotionBlurQuality", quality);
     g_sample_quality=std::clamp(quality,0,1);
@@ -109,7 +115,7 @@ static int g_log_lines = 0;
 static void mb_log(const char *fmt, ...)
 {
     std::lock_guard<std::mutex> lock(g_log_mutex);
-    if (!g_log || g_log_lines >= 300)
+    if (!g_log || g_log_lines >= 800)
         return;
     ++g_log_lines;
     char text[512];
@@ -145,6 +151,7 @@ struct cbv_param
     uint32_t param;
     uint32_t reg;
     uint32_t space;
+    uint32_t visibility = 0; // shader_stage bits the parameter is visible to
 };
 struct table_range_info
 {
@@ -175,7 +182,7 @@ static std::unordered_map<uint64_t, flatten_info> g_flatten;
 static thread_local bool g_internal = false;
 struct internal_scope { internal_scope() { g_internal = true; } ~internal_scope() { g_internal = false; } };
 static std::unordered_map<uint64_t, pipeline> g_cache;
-static std::unordered_map<uint64_t, pipeline> g_quality_clones, g_high_clones, g_ca_clones, g_high_ca_clones,g_lens_clones,g_high_lens_clones,g_both_clones,g_high_both_clones;
+static std::unordered_map<uint64_t, pipeline> g_quality_clones, g_high_clones;
 static std::unordered_map<uint64_t, pipeline> g_forced_clones;
 static std::atomic<bool> g_force_pixel{false};
 static std::atomic<unsigned> g_forced_binds{0};
@@ -184,6 +191,19 @@ static std::vector<pipeline> g_quality_retired;
 
 
 static const uint32_t MAX_PARAMS = 16;
+// Lens settings, runtime. The filter pixel shader reads them from the last vector of its own
+// constants (the game's MotionBlurContext, which the replacement filter does not use).
+static constexpr uint32_t PS_LENS_OFFSET = 352; // vector 22 of the filter's 368-byte $Globals
+static constexpr uint32_t PS_TRAIL_OFFSET = 48;  // vector 3, also unread by the replacement filter
+static constexpr float PS_LENS_MAGIC = 1234.5f;
+static std::unordered_map<uint64_t, uint64_t> g_quality_layouts; // filter pipeline -> root signature
+// What the render thread has bound for the pixel stage, per command list being recorded.
+static thread_local command_list *t_pix_cmd = nullptr; // set while our filter pipeline is bound
+static thread_local uint64_t t_pix_layout = 0;
+static thread_local command_list *t_gcmd = nullptr;
+static thread_local bool t_ghas[MAX_PARAMS] = {};
+static thread_local buffer_range t_gcbv[MAX_PARAMS] = {};
+static unsigned g_lens_logs = 0, g_lens_writes = 0;
 struct cmd_state
 {
     uint64_t compute = 0; // the compute pipeline last bound
@@ -305,7 +325,7 @@ static void on_init_pipeline_layout(device *dev, uint32_t count, const pipeline_
         const auto type = params[i].type;
         if (type == pipeline_layout_param_type::push_descriptors &&
             params[i].push_descriptors.type == descriptor_type::constant_buffer)
-            info.root_cbvs.push_back({i, params[i].push_descriptors.dx_register_index, params[i].push_descriptors.dx_register_space});
+            info.root_cbvs.push_back({i, params[i].push_descriptors.dx_register_index, params[i].push_descriptors.dx_register_space, static_cast<uint32_t>(params[i].push_descriptors.visibility)});
         else if (type == pipeline_layout_param_type::descriptor_table ||
                  type == pipeline_layout_param_type::descriptor_table_with_flags ||
                  type == pipeline_layout_param_type::push_descriptors_with_ranges ||
@@ -321,7 +341,7 @@ static void on_init_pipeline_layout(device *dev, uint32_t count, const pipeline_
                     type == pipeline_layout_param_type::push_descriptors_with_ranges_and_flags)
                 {
                     if (range.type == descriptor_type::constant_buffer)
-                        info.root_cbvs.push_back({i, range.dx_register_index, range.dx_register_space});
+                        info.root_cbvs.push_back({i, range.dx_register_index, range.dx_register_space, static_cast<uint32_t>(range.visibility)});
                 }
                 else
                     info.table_ranges.push_back({i, range.binding, range.dx_register_index, range.dx_register_space, range.count, range.type});
@@ -373,30 +393,11 @@ static void on_init_pipeline(device *dev, pipeline_layout layout, uint32_t count
                         if (dev->create_pipeline(layout, count, clone.data(), &out) && out.handle)
                         {
                             g_quality_clones.emplace(pipe.handle, out);
+                            g_quality_layouts[pipe.handle] = layout.handle;
                             replacement.code=quality_high_ps;
                             replacement.code_size=sizeof(quality_high_ps);
                             pipeline high{};
                             if(dev->create_pipeline(layout,count,clone.data(),&high)&&high.handle)g_high_clones.emplace(pipe.handle,high);
-                            replacement.code=quality_ca_ps; replacement.code_size=sizeof(quality_ca_ps);
-                            pipeline ca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&ca)&&ca.handle)g_ca_clones.emplace(pipe.handle,ca);
-                            replacement.code=quality_high_ca_ps; replacement.code_size=sizeof(quality_high_ca_ps);
-                            pipeline hca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&hca)&&hca.handle)g_high_ca_clones.emplace(pipe.handle,hca);
-{replacement.code=quality_lens_ps; replacement.code_size=sizeof(quality_lens_ps);
-                            pipeline ca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&ca)&&ca.handle)g_lens_clones.emplace(pipe.handle,ca);
-                            replacement.code=quality_high_lens_ps; replacement.code_size=sizeof(quality_high_lens_ps);
-                            pipeline hca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&hca)&&hca.handle)g_high_lens_clones.emplace(pipe.handle,hca);}
-
-{replacement.code=quality_both_ps; replacement.code_size=sizeof(quality_both_ps);
-                            pipeline ca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&ca)&&ca.handle)g_both_clones.emplace(pipe.handle,ca);
-                            replacement.code=quality_high_both_ps; replacement.code_size=sizeof(quality_high_both_ps);
-                            pipeline hca{};
-                            if(dev->create_pipeline(layout,count,clone.data(),&hca)&&hca.handle)g_high_both_clones.emplace(pipe.handle,hca);}
-
                             replacement.code = quality_forced_ps;
                             replacement.code_size = sizeof(quality_forced_ps);
                             pipeline forced{};
@@ -455,7 +456,6 @@ static void on_destroy_pipeline(device *, pipeline pipe)
     g_quality_confirmed.erase(pipe.handle); g_quality_seen_bound.erase(pipe.handle);
     auto fc = g_forced_clones.find(pipe.handle);
     if (fc != g_forced_clones.end()) { g_quality_retired.push_back(fc->second); g_forced_clones.erase(fc); }
-    for(auto* m:{&g_ca_clones,&g_high_ca_clones,&g_lens_clones,&g_high_lens_clones,&g_both_clones,&g_high_both_clones}){auto it=m->find(pipe.handle);if(it!=m->end()){g_quality_retired.push_back(it->second);m->erase(it);}}
     auto hc = g_high_clones.find(pipe.handle);
     if(hc != g_high_clones.end()){g_quality_retired.push_back(hc->second);g_high_clones.erase(hc);}
     auto qc = g_quality_clones.find(pipe.handle);
@@ -475,6 +475,7 @@ static void on_bind_pipeline(command_list *cmd, pipeline_stage stages, pipeline 
 {
     if (g_internal) return;
     if ((static_cast<uint32_t>(stages) & static_cast<uint32_t>(pipeline_stage::pixel_shader)) != 0) {
+        t_pix_cmd = nullptr; // any other pixel pipeline ends the lens settings' window
         std::lock_guard<std::recursive_mutex> lock(g_mutex);
         auto qc = g_quality_clones.find(pipe.handle);
         if (g_own_startup && g_quality_pipelines.load() && qc != g_quality_clones.end())
@@ -483,9 +484,9 @@ static void on_bind_pipeline(command_list *cmd, pipeline_stage stages, pipeline 
             auto fc = g_forced_clones.find(pipe.handle);
             const bool force = g_force_pixel.load() && g_settings.enabled.load() && fc != g_forced_clones.end();
             auto hc=g_high_clones.find(pipe.handle);
-            pipeline chosen=g_sample_quality.load() && hc!=g_high_clones.end()?hc->second:qc->second;
-            if(g_ca.load()||g_lens.load()){bool hi=g_sample_quality.load();auto &m=g_lens.load()?(g_ca.load()?(hi?g_high_both_clones:g_both_clones):(hi?g_high_lens_clones:g_lens_clones)):(hi?g_high_ca_clones:g_ca_clones);auto it=m.find(pipe.handle);if(it!=m.end())chosen=it->second;}
+            const pipeline chosen=g_sample_quality.load() && hc!=g_high_clones.end()?hc->second:qc->second;
             cmd->bind_pipeline(pipeline_stage::all_graphics,force?fc->second:chosen);
+            if (!force) { t_pix_cmd = cmd; const auto ql = g_quality_layouts.find(pipe.handle); t_pix_layout = ql != g_quality_layouts.end() ? ql->second : 0; }
             if (force && ++g_forced_binds == 1) mb_log("VELOCITY VIEW: first diagnostic filter rebind");
             ++g_quality_binds;
             if (g_quality_seen_bound.insert(pipe.handle).second)
@@ -507,13 +508,87 @@ static void on_push_descriptors(command_list *cmd, shader_stage stages, pipeline
         param >= MAX_PARAMS)
         return;
     if (g_internal) return;
+    const buffer_range range = static_cast<const buffer_range *>(update.descriptors)[0];
+    if ((static_cast<uint32_t>(stages) & static_cast<uint32_t>(shader_stage::pixel)) != 0)
+    {
+        if (t_gcmd != cmd) { t_gcmd = cmd; std::memset(t_ghas, 0, sizeof(t_ghas)); }
+        t_gcbv[param] = range;
+        t_ghas[param] = true;
+    }
     if ((static_cast<uint32_t>(stages) & static_cast<uint32_t>(shader_stage::compute)) == 0)
         return;
-    const buffer_range range = static_cast<const buffer_range *>(update.descriptors)[0];
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
     cmd_state &st = g_cmds[cmd];
     st.cbv[param] = range;
     st.has[param] = true;
+}
+
+// The lens settings go into the filter's own constants, in the vector it does not read, just before
+// the draw. Nothing is skipped or rebound: the game's draw runs as it was.
+static void write_lens_constants(command_list *cmd)
+{
+    const float lens = float(std::clamp(g_lens.load(), 0, 100)) * .01f;
+    const float radius = float(std::clamp(g_lens_radius.load(), 0, 100)) * .01f;
+    const float ca = float(std::clamp(g_ca_level.load(), 0, 100)) * .01f;
+    const float trail = float(std::clamp(g_trail.load(), 0, 100)) * .01f;
+    if (lens <= 0.f && ca <= 0.f && trail <= 0.f)
+        return; // the shader leaves all three off without the magic number
+    if (t_gcmd != cmd || !t_pix_layout)
+    {
+        if (g_lens_logs < 4) { ++g_lens_logs; mb_log("lens settings: no pixel constants were seen for this filter draw"); }
+        return;
+    }
+    int param = -1;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_mutex);
+        const auto lay = g_layouts.find(t_pix_layout);
+        if (lay != g_layouts.end())
+            for (const cbv_param &c : lay->second.root_cbvs)
+                if (c.reg == 0 && c.space == 0 && (c.visibility & static_cast<uint32_t>(shader_stage::pixel)) != 0 &&
+                    c.param < MAX_PARAMS)
+                {
+                    param = int(c.param);
+                    if ((c.visibility & static_cast<uint32_t>(shader_stage::vertex)) == 0)
+                        break; // the pixel stage's own b0
+                }
+    }
+    if (param < 0 || !t_ghas[param])
+    {
+        if (g_lens_logs < 4) { ++g_lens_logs; mb_log("lens settings: the filter's b0 is not a root constant buffer here (parameter %d)", param); }
+        return;
+    }
+    const buffer_range range = t_gcbv[param];
+    if (!range.buffer.handle)
+        return;
+    device *dev = cmd->get_device();
+    void *data = nullptr;
+    constexpr uint32_t span = PS_LENS_OFFSET + 16 - PS_TRAIL_OFFSET; // vectors 3 to 22; only two are written
+    if (!dev->map_buffer_region(range.buffer, range.offset + PS_TRAIL_OFFSET, span, map_access::write_only, &data) || !data)
+    {
+        if (g_lens_logs < 4) { ++g_lens_logs; mb_log("lens settings: the filter's constants cannot be written from the CPU"); }
+        return;
+    }
+    const float lens_values[4] = {lens, radius, ca, PS_LENS_MAGIC};
+    const float trail_values[4] = {trail, 0.f, 0.f, 0.f};
+    uint8_t *bytes = static_cast<uint8_t *>(data);
+    std::memcpy(bytes, trail_values, sizeof(trail_values));                                   // vector 3
+    std::memcpy(bytes + (PS_LENS_OFFSET - PS_TRAIL_OFFSET), lens_values, sizeof(lens_values)); // vector 22
+    dev->unmap_buffer_region(range.buffer);
+    if (++g_lens_writes == 1)
+        mb_log("lens settings written into the filter's constants (parameter %d): defocus %d%%, radius %d%%, chromatic aberration %d%%, particle trails %d%%",
+               param, g_lens.load(), g_lens_radius.load(), g_ca_level.load(), g_trail.load());
+}
+
+static bool on_draw(command_list *cmd, uint32_t, uint32_t, uint32_t, uint32_t)
+{
+    if (t_pix_cmd == cmd) write_lens_constants(cmd);
+    return false;
+}
+
+static bool on_draw_indexed(command_list *cmd, uint32_t, uint32_t, uint32_t, int32_t, uint32_t)
+{
+    if (t_pix_cmd == cmd) write_lens_constants(cmd);
+    return false;
 }
 
 // Track descriptor-table bindings and CBV descriptor writes. These callbacks are
@@ -734,8 +809,7 @@ static void on_destroy_device(device *dev)
     g_forced_clones.clear(); g_forced_binds = 0; g_force_pixel = false;
     for(const auto &kv:g_high_clones)dev->destroy_pipeline(kv.second);
     g_high_clones.clear();
-    for(auto* m:{&g_ca_clones,&g_high_ca_clones,&g_lens_clones,&g_high_lens_clones,&g_both_clones,&g_high_both_clones}){for(const auto &kv:*m)dev->destroy_pipeline(kv.second);m->clear();}
-    g_quality_clones.clear(); g_quality_retired.clear(); g_quality_variants.clear();
+    g_quality_clones.clear(); g_quality_layouts.clear(); g_quality_retired.clear(); g_quality_variants.clear();
     g_quality_pipelines = 0; g_quality_binds = 0;
     g_flatten.clear();
     g_cmds.clear();
@@ -783,10 +857,22 @@ static void draw_window(effect_runtime *)
     ImGui::TextDisabled("Restart game after changing the blur renderer. Keep game Motion Blur on.");
     int quality=g_sample_quality.load();
     if(ImGui::Combo("Motion blur quality",&quality,"Performance (8)\0Quality (16)\0")){g_sample_quality=quality;reshade::set_config_value(nullptr,SECTION,"MotionBlurQuality",quality);}
-    bool lens=g_lens.load();if(ImGui::Checkbox("Peripheral defocus",&lens)){g_lens=lens;reshade::set_config_value(nullptr,SECTION,"PeripheralDefocus",lens?1:0);}
-    bool ca=g_ca.load();
-    if(ImGui::Checkbox("Chromatic aberration",&ca)){g_ca=ca;reshade::set_config_value(nullptr,SECTION,"ChromaticAberration",ca?1:0);}
-    ImGui::TextWrapped("Native fallback if target shaders are not matched.");
+    ImGui::Separator();
+    int lens=g_lens.load();
+    if(ImGui::SliderInt("Peripheral defocus",&lens,0,100,"%d%%")){g_lens=lens;reshade::set_config_value(nullptr,SECTION,"PeripheralDefocus",lens);}
+    if(ImGui::IsItemHovered())ImGui::SetTooltip("How strongly the edges of the screen are softened. 0 is off.");
+    int lens_radius=g_lens_radius.load();
+    if(ImGui::SliderInt("Peripheral vision radius",&lens_radius,0,100,"%d%%")){g_lens_radius=lens_radius;reshade::set_config_value(nullptr,SECTION,"PeripheralDefocusRadius",lens_radius);}
+    if(ImGui::IsItemHovered())ImGui::SetTooltip("The size of the clear centre. 0 softens from the middle of the screen, 100 only the far corners. 50 is the earlier fixed size.");
+    int ca=g_ca_level.load();
+    if(ImGui::SliderInt("Chromatic aberration",&ca,0,100,"%d%%")){g_ca_level=ca;reshade::set_config_value(nullptr,SECTION,"ChromaticAberrationIntensity",ca);}
+    if(ImGui::IsItemHovered())ImGui::SetTooltip("Colour fringing towards the edges. 50 is the strength the old on/off switch had.");
+    int trail=g_trail.load();
+    if(ImGui::SliderInt("Particle trail suppression",&trail,0,100,"%d%%")){g_trail=trail;reshade::set_config_value(nullptr,SECTION,"ParticleTrailSuppression",trail);}
+    if(ImGui::IsItemHovered())ImGui::SetTooltip("Particles are drawn after the depth buffer, so the camera blur drags them along like the background. "
+        "This keeps bright specks crisp and stops them smearing over their surroundings. 0 is off. "
+        "Higher values also tame bright lights and glints in the blur.");
+    ImGui::TextDisabled("These effects need the add-on's blur (above) and apply at once.");
     int blur = int(std::lround(g_settings.strength * 100.0f));
     if (ImGui::SliderInt("Motion blur intensity", &blur, 0, 100, "%d%%"))
     {
@@ -857,7 +943,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
         if (!reshade::register_addon(module))
             return FALSE;
         open_log(module);
-        mb_log("Camera Motion Blur (FF7 Rebirth) v2.0 release candidate loaded");
+        native_look::log_line = [](const char *line) { mb_log("%s", line); };
+        mb_log("Camera Motion Blur (FF7 Rebirth) v2.3 runtime defocus/CA sliders, native look fixes loaded");
         reshade::register_event<reshade::addon_event::init_device>(on_init_device);
         reshade::register_event<reshade::addon_event::destroy_device>(on_destroy_device);
         reshade::register_event<reshade::addon_event::init_pipeline_layout>(on_init_pipeline_layout);
@@ -869,6 +956,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
         reshade::register_event<reshade::addon_event::update_descriptor_tables>(on_update_descriptor_tables);
         reshade::register_event<reshade::addon_event::destroy_command_list>(on_destroy_command_list);
         reshade::register_event<reshade::addon_event::dispatch>(on_dispatch);
+        reshade::register_event<reshade::addon_event::draw>(on_draw);
+        reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
         reshade::register_event<reshade::addon_event::init_effect_runtime>(on_init_effect_runtime);
         reshade::register_event<reshade::addon_event::reshade_present>(on_present);
         reshade::register_overlay("Vector Motion Blur", draw_window);
