@@ -165,7 +165,7 @@ struct layout_info
 };
 // Root CBVs and descriptor-table ranges for each root signature.
 static std::unordered_map<uint64_t, layout_info> g_layouts;
-struct table_binding_info { uint32_t param; descriptor_table table; };
+struct table_binding_info { uint64_t layout; uint32_t param; descriptor_table table; };
 struct descriptor_write_info { descriptor_table table; uint32_t binding; buffer_range range; };
 static std::unordered_map<command_list *, std::vector<table_binding_info>> g_bound_tables;
 static std::vector<descriptor_write_info> g_recent_cbv_writes;
@@ -607,7 +607,7 @@ static void write_lens_constants(command_list *cmd)
                     if (bound == g_bound_tables.end())
                         continue;
                     const auto table = std::find_if(bound->second.begin(), bound->second.end(),
-                        [&r](const table_binding_info &b) { return b.param == r.param; });
+                        [&r](const table_binding_info &b) { return b.layout == t_pix_layout && b.param == r.param; });
                     if (table == bound->second.end() || !table->table.handle)
                         continue;
 
@@ -672,7 +672,7 @@ static void on_bind_descriptor_tables(command_list *cmd, shader_stage stages, pi
     {
         const uint32_t param = first + i;
         auto it = std::find_if(bound.begin(), bound.end(), [param](const table_binding_info &v) { return v.param == param; });
-        if (it == bound.end()) bound.push_back({param, tables[i]}); else it->table = tables[i];
+        if (it == bound.end()) bound.push_back({layout.handle, param, tables[i]}); else { it->layout = layout.handle; it->table = tables[i]; }
     }
     (void)layout; // Layout/range correlation is performed at the relevant draw or dispatch.
 }
