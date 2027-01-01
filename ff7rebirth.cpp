@@ -203,7 +203,7 @@ static thread_local uint64_t t_pix_layout = 0;
 static thread_local command_list *t_gcmd = nullptr;
 static thread_local bool t_ghas[MAX_PARAMS] = {};
 static thread_local buffer_range t_gcbv[MAX_PARAMS] = {};
-static unsigned g_lens_logs = 0, g_lens_writes = 0;
+static unsigned g_lens_logs = 0, g_lens_writes = 0, g_lens_table_logs = 0;
 struct cmd_state
 {
     uint64_t compute = 0; // the compute pipeline last bound
@@ -538,6 +538,41 @@ static void write_lens_constants(command_list *cmd)
         if (g_lens_logs < 4) { ++g_lens_logs; mb_log("lens settings: no pixel constants were seen for this filter draw"); }
         return;
     }
+
+    // Diagnostic only: identify how the replacement filter's b0 is delivered.
+    // Do not mutate descriptor tables until their binding/update lifetime is proven.
+    if (g_lens_table_logs < 4)
+    {
+        ++g_lens_table_logs;
+        std::lock_guard<std::recursive_mutex> lock(g_mutex);
+        const auto lay = g_layouts.find(t_pix_layout);
+        const auto bt = g_bound_tables.find(cmd);
+        mb_log("lens descriptor trace: layout %p, pixel tables %s", reinterpret_cast<void *>(t_pix_layout),
+               bt == g_bound_tables.end() ? "not tracked" : "tracked");
+        if (lay != g_layouts.end())
+        {
+            for (const table_range_info &r : lay->second.table_ranges)
+            {
+                if (r.type != descriptor_type::constant_buffer || r.reg != 0 || r.space != 0 || r.count == 0)
+                    continue;
+                descriptor_table table{}; bool found = false;
+                if (bt != g_bound_tables.end())
+                    for (const auto &b : bt->second)
+                        if (b.param == r.param) { table = b.table; found = true; }
+                mb_log("lens b0 table: root param %u, table offset %u, count %u, table %p (%s)",
+                       r.param, r.binding, r.count, reinterpret_cast<void *>(table.handle), found ? "bound" : "not bound");
+                if (found)
+                    for (const auto &w : g_recent_cbv_writes)
+                        if (w.table.handle == table.handle && w.binding >= r.binding && w.binding < r.binding + r.count)
+                            mb_log("lens b0 descriptor: table offset %u -> buffer %p, byte offset %llu, size %llu",
+                                   w.binding, reinterpret_cast<void *>(w.range.buffer.handle),
+                                   static_cast<unsigned long long>(w.range.offset),
+                                   static_cast<unsigned long long>(w.range.size));
+            }
+        }
+        else mb_log("lens descriptor trace: filter layout was not cached");
+    }
+
     int param = -1;
     {
         std::lock_guard<std::recursive_mutex> lock(g_mutex);
@@ -598,7 +633,9 @@ static void on_bind_descriptor_tables(command_list *cmd, shader_stage stages, pi
                                       uint32_t, const uint32_t *)
 {
     if (g_internal) return;
-    if ((static_cast<uint32_t>(stages) & static_cast<uint32_t>(shader_stage::compute)) == 0 || !tables)
+    const uint32_t tracked_stages = static_cast<uint32_t>(shader_stage::compute) |
+                                   static_cast<uint32_t>(shader_stage::pixel);
+    if ((static_cast<uint32_t>(stages) & tracked_stages) == 0 || !tables)
         return;
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
     auto &bound = g_bound_tables[cmd];
@@ -608,7 +645,7 @@ static void on_bind_descriptor_tables(command_list *cmd, shader_stage stages, pi
         auto it = std::find_if(bound.begin(), bound.end(), [param](const table_binding_info &v) { return v.param == param; });
         if (it == bound.end()) bound.push_back({param, tables[i]}); else it->table = tables[i];
     }
-    (void)layout; // Actual layout/range correlation is performed at the flatten dispatch.
+    (void)layout; // Layout/range correlation is performed at the relevant draw or dispatch.
 }
 
 static bool on_update_descriptor_tables(device *dev, uint32_t count, const descriptor_table_update *updates)
