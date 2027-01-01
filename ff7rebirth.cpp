@@ -533,9 +533,9 @@ static void write_lens_constants(command_list *cmd)
     const float trail = float(std::clamp(g_trail.load(), 0, 100)) * .01f;
     if (lens <= 0.f && ca <= 0.f && trail <= 0.f)
         return; // the shader leaves all three off without the magic number
-    if (t_gcmd != cmd || !t_pix_layout)
+    if (!t_pix_layout)
     {
-        if (g_lens_logs < 4) { ++g_lens_logs; mb_log("lens settings: no pixel constants were seen for this filter draw"); }
+        if (g_lens_logs < 4) { ++g_lens_logs; mb_log("lens settings: no replacement-filter layout was recorded for this draw"); }
         return;
     }
 
@@ -574,44 +574,73 @@ static void write_lens_constants(command_list *cmd)
     }
 
     int param = -1;
+    buffer_range range{};
+    bool from_table = false;
     {
         std::lock_guard<std::recursive_mutex> lock(g_mutex);
         const auto lay = g_layouts.find(t_pix_layout);
         if (lay != g_layouts.end())
-            for (const cbv_param &c : lay->second.root_cbvs)
-                if (c.reg == 0 && c.space == 0 && (c.visibility & static_cast<uint32_t>(shader_stage::pixel)) != 0 &&
-                    c.param < MAX_PARAMS)
+        {
+            // Prefer a pixel-visible root CBV when the layout provides one.
+            for (const cbv_param &cbv : lay->second.root_cbvs)
+                if (cbv.reg == 0 && cbv.space == 0 &&
+                    (cbv.visibility & static_cast<uint32_t>(shader_stage::pixel)) != 0 &&
+                    cbv.param < MAX_PARAMS && t_gcmd == cmd && t_ghas[cbv.param])
                 {
-                    param = int(c.param);
-                    if ((c.visibility & static_cast<uint32_t>(shader_stage::vertex)) == 0)
-                        break; // the pixel stage's own b0
+                    param = int(cbv.param);
+                    range = t_gcbv[cbv.param];
+                    if ((cbv.visibility & static_cast<uint32_t>(shader_stage::vertex)) == 0)
+                        break;
                 }
+
+            // Rebirth's replacement filter uses a descriptor-table CBV for b0.
+            // Resolve that descriptor from the table bound to this command list;
+            // do not assume that b0 is a root descriptor.
+            if (!range.buffer.handle)
+            {
+                for (const table_range_info &r : lay->second.table_ranges)
+                {
+                    if (r.type != descriptor_type::constant_buffer || r.reg != 0 ||
+                        r.space != 0 || r.count == 0)
+                        continue;
+                    const auto bound = g_bound_tables.find(cmd);
+                    if (bound == g_bound_tables.end())
+                        continue;
+                    const auto table = std::find_if(bound->second.begin(), bound->second.end(),
+                        [&r](const table_binding_info &b) { return b.param == r.param; });
+                    if (table == bound->second.end() || !table->table.handle)
+                        continue;
+
+                    // Descriptor updates may be persistent. Use the newest write for
+                    // the currently bound table and the b0 range in this layout.
+                    for (auto write = g_recent_cbv_writes.rbegin(); write != g_recent_cbv_writes.rend(); ++write)
+                    {
+                        if (write->table.handle == table->table.handle &&
+                            write->binding >= r.binding && write->binding < r.binding + r.count &&
+                            write->range.buffer.handle)
+                        {
+                            range = write->range;
+                            param = int(r.param);
+                            from_table = true;
+                            break;
+                        }
+                    }
+                    if (range.buffer.handle)
+                        break;
+                }
+            }
+        }
     }
-    if (param < 0 || !t_ghas[param])
+    if (!range.buffer.handle || range.size < PS_LENS_OFFSET + 16)
     {
-        if (g_lens_logs < 4) { ++g_lens_logs; mb_log("lens settings: the filter's b0 is not a root constant buffer here (parameter %d)", param); }
+        if (g_lens_logs < 8)
+        {
+            ++g_lens_logs;
+            mb_log("lens settings: b0 buffer not resolved or too small (root/table path, parameter %d, size %llu)",
+                   param, static_cast<unsigned long long>(range.size));
+        }
         return;
     }
-    const buffer_range range = t_gcbv[param];
-    if (!range.buffer.handle)
-        return;
-    device *dev = cmd->get_device();
-    void *data = nullptr;
-    constexpr uint32_t span = PS_LENS_OFFSET + 16 - PS_TRAIL_OFFSET; // vectors 3 to 22; only two are written
-    if (!dev->map_buffer_region(range.buffer, range.offset + PS_TRAIL_OFFSET, span, map_access::write_only, &data) || !data)
-    {
-        if (g_lens_logs < 4) { ++g_lens_logs; mb_log("lens settings: the filter's constants cannot be written from the CPU"); }
-        return;
-    }
-    const float lens_values[4] = {lens, radius, ca, PS_LENS_MAGIC};
-    const float trail_values[4] = {trail, 0.f, 0.f, 0.f};
-    uint8_t *bytes = static_cast<uint8_t *>(data);
-    std::memcpy(bytes, trail_values, sizeof(trail_values));                                   // vector 3
-    std::memcpy(bytes + (PS_LENS_OFFSET - PS_TRAIL_OFFSET), lens_values, sizeof(lens_values)); // vector 22
-    dev->unmap_buffer_region(range.buffer);
-    if (++g_lens_writes == 1)
-        mb_log("lens settings written into the filter's constants (parameter %d): defocus %d%%, radius %d%%, chromatic aberration %d%%, particle trails %d%%",
-               param, g_lens.load(), g_lens_radius.load(), g_ca_level.load(), g_trail.load());
 }
 
 static bool on_draw(command_list *cmd, uint32_t, uint32_t, uint32_t, uint32_t)
